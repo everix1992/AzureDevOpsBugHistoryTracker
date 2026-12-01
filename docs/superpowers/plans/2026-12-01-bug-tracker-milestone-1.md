@@ -17,6 +17,7 @@
 - **No real data in the repository.** Fixtures, demo data, docs and screenshots use invented people (`dev-a@example.test`, "Developer A"), invented titles and the project name `Demo`. The owner's organisation, project, state names and counts never appear.
 - **The PAT is never logged, never returned by the API, never written to a file.** It lives only in Windows Credential Manager under the target `AzureDevOpsBugHistoryTracker:PAT`.
 - **Read-only against Azure DevOps.** Only the five calls in §7.4, API version `7.1`.
+- **Never get the owner rate limited (§7.3).** Requests to Azure DevOps are sequential, never parallel, and paced to at most `MaxRequestsPerMinute`. Nothing may bypass the client's pacing, for example by creating a second client per call.
 - **The development machine cannot reach Azure DevOps.** Nothing in this plan may require a real ADO call. Do not claim real-ADO behaviour is verified.
 - **All timestamps are stored and compared in UTC.** Sprint dates are `DateOnly`.
 - **Share weights for one attributed bug sum to 1** (tolerance 1e-9).
@@ -53,6 +54,7 @@
 - Automatic attributions get a spot-check mode. "It needs to be blind too or I'll be biased to agree with the auto pick." Review must stay "mostly ones that actually need it".
 - No sign-in for the local UI: "Single user laptop so yeah it's fine."
 - A fixed follow-up window option for the metrics, so recent sprints are not flattered by being young.
+- "Making sure our requests don't cause us to get rate limited by ADO": a request rate cap, an early slow-down, and a visible count of waits.
 
 ## Review Focus
 
@@ -218,6 +220,7 @@ public sealed record TrackerSettings {
     public int ProvisionalSprintCount { get; init; } = 2;
     public string EstimateField { get; init; } = "Microsoft.VSTS.Scheduling.StoryPoints";
     public int ScanIntervalMinutes { get; init; } = 60;
+    public int MaxRequestsPerMinute { get; init; } = 120;
     public int Port { get; init; } = 5088;
     public bool StartWithWindows { get; init; }
 }
@@ -645,6 +648,8 @@ Migrations: add `src/BugTracker.Data/TrackerDbContextFactory.cs`, an `IDesignTim
 - [ ] Each `IAdoClient` method issues the request described below and parses the fixture response
 - [ ] A response that is not JSON, or has status 203 or 401, throws `AdoAuthenticationException`
 - [ ] Status 429 is retried after the `Retry-After` delay, at most 5 times; a `Retry-After` header on a successful response delays the next request
+- [ ] Requests are spaced so that no more than `maxRequestsPerMinute` are sent in a minute, and when rate-limit headers show under a fifth of the allowance left the client pauses until the reset time (at most 300 seconds)
+- [ ] `ThrottleWaits` counts every near-limit pause, `Retry-After` wait and 429 wait
 - [ ] The PAT appears in no exception message
 - [ ] Only `https://dev.azure.com/…` and `https://{name}.visualstudio.com/…` project URLs are accepted, and a redirect response is an error, never followed
 - [ ] An iteration tree cut short at the requested depth fails instead of returning a partial tree
@@ -662,6 +667,7 @@ public interface IAdoClient {
     Task<IReadOnlyList<AdoRevision>> GetRevisionsAsync(int id, CancellationToken ct);
     Task<IReadOnlyList<IterationNode>> GetIterationsAsync(CancellationToken ct);
     Task<IReadOnlyList<string>> GetStatesAsync(string workItemType, CancellationToken ct);
+    int ThrottleWaits { get; }   // waits this client instance has made because of rate limiting
 }
 public sealed record AdoRelation(string Rel, int TargetId);
 public sealed record AdoWorkItem(int Id, int Rev, IReadOnlyDictionary<string, JsonElement> Fields, IReadOnlyList<AdoRelation> Relations);
@@ -670,8 +676,8 @@ public sealed class AdoAuthenticationException : Exception { }
 public sealed class AdoRequestException : Exception { public HttpStatusCode? Status { get; } }
 
 public sealed class AdoHttpClient : IAdoClient {
-    public AdoHttpClient(HttpClient http, string projectUrl, string pat,
-                         Func<TimeSpan, CancellationToken, Task>? delay = null);
+    public AdoHttpClient(HttpClient http, string projectUrl, string pat, int maxRequestsPerMinute = 120,
+                         Func<TimeSpan, CancellationToken, Task>? delay = null, TimeProvider? time = null);
 }
 public static class AdoMapper {
     public static WorkItem ToWorkItem(AdoWorkItem item, string estimateField);
@@ -691,6 +697,7 @@ public sealed class FakeAdoClient : IAdoClient {
     public List<IterationNode> Iterations { get; } = [];
     public Dictionary<string, List<string>> States { get; } = [];
     public Exception? FailWith { get; set; }          // thrown by every call when set
+    public int ThrottleWaits { get; set; }            // tests set it to simulate throttling
     public List<string> Calls { get; } = [];          // e.g. "GetRevisions:100"
 }
 public static class DemoDataset { public static FakeAdoClient Build(DateOnly today); }
@@ -714,6 +721,9 @@ Requests (`{project}` is the project URL without a trailing slash or anything fr
 - **Iteration depth:** if a node at depth 14 has `hasChildren` true, `GetIterationsAsync` throws `AdoRequestException` ("iteration tree deeper than expected").
 - **Assignee key:** `System.AssignedTo` may be an object or a string. For an object the key is its `id`, else `uniqueName`, else `displayName`. For a string the key and display name are the string. Missing means null.
 - **Retry:** on 429 wait `Retry-After` seconds (30 if absent, capped at 300) through the `delay` function, then repeat.
+- **Pacing:** before each request, if less than `60 / maxRequestsPerMinute` seconds have passed (by `time`) since the previous request was sent, wait the difference through `delay`. This spacing wait is not a throttle wait.
+- **Near-limit pause:** after a successful response that carries both `X-RateLimit-Remaining` and `X-RateLimit-Limit`, if remaining < 20% of limit, wait before the next request until `X-RateLimit-Reset` (epoch seconds), or 30 seconds when that header is missing or unparsable; never more than 300 seconds, never less than 0. Missing or unparsable rate-limit headers are ignored, never an error.
+- **`ThrottleWaits`** goes up by one for each near-limit pause, each wait caused by `Retry-After` on a successful response, and each 429 wait. All waits go through `delay`, so tests never sleep.
 - **`DemoDataset`:** monthly sprints for the 8 months up to `today` under `Demo`, one archive node holding the oldest three, two undated project iterations, 3 features plus one "Support" feature, about 30 stories and 40 bugs across 4 developers, a QA and a BA, with states `New`, `Coding`, `Awaiting Test`, `Closed`, `Removed`. It must include at least one bug of each kind: single related story, two related stories under different features, two under the same feature, no links, related only to a bug, under the Support feature, and a story with two developers.
 
 **Steps:**
@@ -733,6 +743,13 @@ Requests (`{project}` is the project URL without a trailing slash or anything fr
 | `Unauthorized_ThrowsAuthentication` | 401 → `AdoAuthenticationException` |
 | `TooManyRequests_WaitsAndRetries` | 429 with `Retry-After: 7`, then 200 → one delay of 7 s, result returned |
 | `TooManyRequests_GivesUpAfterFive` | always 429 → `AdoRequestException` after 5 retries |
+| `Pacing_SpacesRequests` | `maxRequestsPerMinute: 120`, fake time not advancing; three calls → two spacing delays of 0.5 s; `ThrottleWaits == 0` |
+| `Pacing_NoDelayWhenEnoughTimePassed` | fake time advanced 2 s between calls → no delay |
+| `NearLimit_PausesUntilReset` | response with `X-RateLimit-Limit: 200`, `X-RateLimit-Remaining: 30`, `X-RateLimit-Reset` 45 s ahead of fake time → the next call is preceded by a 45 s delay; `ThrottleWaits == 1` |
+| `NearLimit_NotTriggeredAboveThreshold` | `Remaining: 150` of `200` → no pause; `ThrottleWaits == 0` |
+| `NearLimit_CapsAndDefaults` | reset 2,000 s ahead → 300 s delay; reset header missing → 30 s delay; reset in the past → no delay |
+| `RateLimitHeaders_GarbageIsIgnored` | `X-RateLimit-Remaining: abc` → no pause, no exception |
+| `ThrottleWaits_CountsRetryAfterAnd429` | one 200 with `Retry-After: 5`, then one 429 followed by 200 → `ThrottleWaits == 2` |
 | `ServerError_MessageOmitsPat` | 500 → `AdoRequestException` whose message lacks the PAT |
 | `Mapper_ReadsFieldsAndParent` | fixture item → every `WorkItem` field as listed above |
 | `Mapper_AssigneeObjectStringAndMissing` | keys: the object's `id`; the raw string; null |
@@ -768,6 +785,7 @@ Requests (`{project}` is the project URL without a trailing slash or anything fr
 - [ ] For every in-scope bug that needs review, the other stories under its parent are stored with their histories
 - [ ] Revisions are fetched only when the stored revision number is behind
 - [ ] The watermark moves only when the scan succeeds; an authentication failure is recorded as `AuthFailed`
+- [ ] A scan uses one client for all its requests, and records how many times that client had to wait for rate limiting
 - [ ] Backfill handles one calendar month per call and remembers where it is; scheduling a backfill while one is pending widens the range and never drops pending months
 
 **Verify:** `dotnet test tests/BugTracker.App.Tests --filter "FullyQualifiedName~Scanner"` → all pass.
@@ -799,7 +817,7 @@ Pipeline, shared by both scan kinds once the ids are found:
 4. For every stored bug-type item, fetch and upsert any missing item in its chain of parents (up to 20 levels). Then load a snapshot and evaluate `ScopeRules` for every stored bug. For the **in-scope bugs only**, fetch and upsert any `Related` target that is not stored. Ids the client does not return are skipped. A related bug stored this way is not expanded further unless it is itself in scope.
 5. For every cause item (defined in step 2), fetch revisions when `GetStoredRevsAsync` is below the item's `Rev`. Upsert the people found. Then run `AttributionEngine.Run` in memory, and for every bug it reports as `NeedsReview`, do what `LoadSiblingsAsync` does: take the `Child` links of the bug's parent, fetch and upsert the children not yet stored, and fetch revisions for the story-type children that are behind. A bug with no parent has no siblings. Stories stored this way are "already stored", so later change queries keep them current.
 6. `RecomputeAsync`.
-7. Add a `ScanRun`. On success a regular scan sets the watermark to the scan's start date (UTC), and `LastReconcile` to that date if it reconciled; a backfill advances `BackfillNextMonth` by one month and clears it once it passes `BackfillUntil`.
+7. Add a `ScanRun`. One client from `IAdoClientFactory.Create()` serves the whole scan, so its pacing applies across every request; when its `ThrottleWaits` is above zero, the run's `Detail` is `throttled N times` (failed runs record it too). On success a regular scan sets the watermark to the scan's start date (UTC), and `LastReconcile` to that date if it reconciled; a backfill advances `BackfillNextMonth` by one month and clears it once it passes `BackfillUntil`.
 
 Any exception ends the scan with `Failed` (`AuthFailed` for `AdoAuthenticationException`), stores the message in `Error`, and leaves the scan state unchanged. Cancellation gives `Cancelled`.
 
@@ -833,6 +851,8 @@ Any exception ends the scan with `Failed` (`AuthFailed` for `AdoAuthenticationEx
 | `ParentChain_IsStored` | bug → feature → epic → all three stored |
 | `AuthFailure_IsRecorded_AndWatermarkKept` | `FailWith = new AdoAuthenticationException()` → run `AuthFailed`; watermark unchanged |
 | `Failure_MidScan_KeepsWatermark` | fake throws on `GetRevisions` → run `Failed` with `Error` set; watermark unchanged |
+| `ThrottleWaits_AreRecordedOnTheRun` | fake's `ThrottleWaits = 3` → run `Detail == "throttled 3 times"`; with 0 → `Detail` is null |
+| `OneClientPerScan` | a counting factory → `Create()` was called exactly once for a regular scan that fetched items, related items and revisions |
 | `Backfill_OneMonthPerCall_ThenDone` | schedule 2026-01-10 until 2026-03-15; three calls process January, February, March bugs; fourth call returns null |
 | `Backfill_ResumesAfterRestart` | one call, then a new `Scanner` over the same store → next call processes February |
 | `Recompute_AppliesSettingsChange` | exclude the bug's feature in settings, `RecomputeAsync` → attribution `OutOfScope` |
@@ -913,7 +933,7 @@ public sealed record StatusDto(bool Configured, bool HasPat, bool Scanning, Scan
 - **Endpoints:** `GET /api/status`, `POST /api/scan`, `GET /api/scans` (latest 50 `ScanRun`), `POST /api/backfill/cancel`, `POST /api/backfill/resume`.
 - **Configured** means: `ProjectUrl` is set, a PAT is stored, and `States` is not empty.
 - **Project URLs in tests and demo mode** use an allowed host: `https://dev.azure.com/demo-org/Demo`. Nothing is ever sent there, because tests and demo mode use `FakeAdoClient`.
-- **Azure DevOps `HttpClient`:** registered as a named client whose primary handler has `AllowAutoRedirect = false`; `AdoClientFactory` uses it.
+- **Azure DevOps `HttpClient`:** registered as a named client whose primary handler has `AllowAutoRedirect = false`; `AdoClientFactory` uses it, and passes `settings.MaxRequestsPerMinute` to the client.
 - **Unmapped states:** distinct (type, state) pairs for which `StateMap.Categorize` returns null, taken from the current state of stored bug-type and story-type items and from every stored revision of those items (using the item's current type).
 - **JSON:** camelCase, enums as strings, `DateOnly` as `yyyy-MM-dd`.
 - **Coordinator:** one `SemaphoreSlim(1)` guards every scan and backfill step. It does nothing while the app is not configured. Scan failures never stop the loop.
@@ -986,7 +1006,7 @@ public sealed record StatusDto(bool Configured, bool HasPat, bool Scanning, Scan
 | Endpoint | Body / result |
 |---|---|
 | `GET /api/settings` | `{ settings: TrackerSettings, hasPat: bool }` |
-| `PUT /api/settings` | body `{ settings: TrackerSettings, pat?: string, resetData?: bool }`; 200 with the same shape as GET; 400 with `{ error }` when `ProjectUrl` fails `AdoUrl.IsAllowedProjectUrl`, `ScanIntervalMinutes < 5`, or `Port` is outside 1024 to 65535; 409 with `{ error, needsReset: true }` when `ProjectUrl` differs from the stored one, work items are stored, and `resetData` is not true. With `resetData: true` it calls `ResetDataAsync`, saves, and then initialises exactly as a first configuration does: watermark = today, and a backfill from `TrackingStartDate` to today when that date is in the past. Every successful save calls `ScanCoordinator.TryRequestScan()` after re-running attribution. The response also carries `backfillSuggested: bool`, true when `BugTypes`, `StoryTypes` or `EstimateField` changed and data is stored. |
+| `PUT /api/settings` | body `{ settings: TrackerSettings, pat?: string, resetData?: bool }`; 200 with the same shape as GET; 400 with `{ error }` when `ProjectUrl` fails `AdoUrl.IsAllowedProjectUrl`, `ScanIntervalMinutes < 5`, `MaxRequestsPerMinute` is outside 10 to 600, or `Port` is outside 1024 to 65535; 409 with `{ error, needsReset: true }` when `ProjectUrl` differs from the stored one, work items are stored, and `resetData` is not true. With `resetData: true` it calls `ResetDataAsync`, saves, and then initialises exactly as a first configuration does: watermark = today, and a backfill from `TrackingStartDate` to today when that date is in the past. Every successful save calls `ScanCoordinator.TryRequestScan()` after re-running attribution. The response also carries `backfillSuggested: bool`, true when `BugTypes`, `StoryTypes` or `EstimateField` changed and data is stored. |
 | `POST /api/backfill/start` | no body; schedules a backfill from `TrackingStartDate` to today (merging with any pending one) and returns the status `BackfillDto`; 409 when the app is not configured |
 | `POST /api/connection/test` | body `{ projectUrl: string, pat?: string }` (stored PAT when omitted); result `{ ok: bool, kind: "Ok"\|"Auth"\|"BadUrl"\|"Other", error?: string }` |
 | `GET /api/ado/states` | `[{ type: string, states: [{ name: string, historicalOnly: bool }] }]` for each configured bug and story type: the type's live states, plus states seen in stored items and revisions of that type that are no longer among them |
@@ -1015,6 +1035,7 @@ The connection test calls `GetIterationsAsync` with a client built from the give
 | `States_IncludeHistoricalOnes` | fake's live states lack `Retired Coding`, but a stored revision has it → returned with `historicalOnly: true` |
 | `Reasons_ListsDistinctValues` | stored bugs with reasons `Fixed`, `Duplicate`, `Fixed`, null → `["Duplicate","Fixed"]` |
 | `Put_RejectsTinyInterval` | `scanIntervalMinutes: 1` → 400 |
+| `Put_RejectsRequestRateOutOfRange` | `maxRequestsPerMinute: 5` → 400; `601` → 400; `60` → 200 |
 | `Put_ReRunsAttribution` | scanned data with one attributed bug; PUT adding its feature to `excludedAncestorIds` → that bug's attribution is `OutOfScope` |
 | `Put_EarlierStartDate_SchedulesBackfill` | start 2026-06-01 → PUT 2026-01-01 → status backfill `pending`, `nextMonth` 2026-01-01, `until` 2026-06-01 |
 | `FirstPut_WithPastDate_SchedulesBackfillToToday` | fresh store, today 2026-12-01, start 2026-01-01 → backfill until 2026-12-01 |
@@ -1370,7 +1391,7 @@ public sealed record ReviewDecisionDto(string Outcome, IReadOnlyList<ReviewChoic
 
 - [ ] **Step 1:** Add an MSBuild target to the App project that runs `npm ci` and `npm run build` in `web/` with `BeforeTargets="BeforeBuild"` and `Condition="'$(Configuration)' == 'Release'"`. It must run before the build, not before `Publish`: the SDK collects `wwwroot` files while building, so a target hooked to `Publish` runs too late and a clean publish would ship without the UI. Prove it from a clean state: delete `src/BugTracker.App/wwwroot`, `bin` and `obj`, run the publish, copy the publish folder somewhere outside the repository, start the exe there with `--demo`, and load the dashboard.
 - [ ] **Step 2:** Write `README.md`.
-- [ ] **Step 3:** Write `docs/first-real-run.md`, one section per §13 item: whether adding, removing or editing a link from either end changes the bug's changed date (the daily reconcile covers it either way; record which is true); day-precision queries with a one-day overlap; sprint dates at any depth; states per type; revision history over 200 entries; assignee has a stable key; moved or retyped items; sprints under the root form one sequence; revisions carry an iteration id that survives a sprint being moved.
+- [ ] **Step 3:** Write `docs/first-real-run.md`, one section per §13 item: whether the first history backfill at the default request rate reports any rate-limit waits in the scan log, and which rate-limit headers Azure DevOps sends; whether adding, removing or editing a link from either end changes the bug's changed date (the daily reconcile covers it either way; record which is true); day-precision queries with a one-day overlap; sprint dates at any depth; states per type; revision history over 200 entries; assignee has a stable key; moved or retyped items; sprints under the root form one sequence; revisions carry an iteration id that survives a sprint being moved.
 - [ ] **Step 4:** Run the Verify commands and the demo walk. Fix anything found, with a test where the fix is in tested code.
 - [ ] **Step 5:** Commit: `docs: README and first-real-run checklist`.
 

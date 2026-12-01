@@ -438,6 +438,18 @@ iteration id and path, estimate, change date and revision number.
 - Regular scans run every 60 minutes by default. The interval is a setting.
 - Requests are sequential. The client waits when ADO sends `Retry-After`, and
   backs off and retries on HTTP 429.
+- **Staying under the limit.** **(decided)** The app must not get its owner
+  rate limited. ADO's limits are per user, so a heavy scan on the owner's PAT
+  would slow the owner's own use of ADO. The client therefore:
+  - sends no more than a set number of requests per minute (a setting,
+    default 120);
+  - slows down early: when a response's rate-limit headers show less than a
+    fifth of the allowance left, it pauses until the window resets (at most
+    five minutes) before sending the next request;
+  - counts every such pause and every `Retry-After` or 429 wait, and the scan
+    log shows the count, so the owner can see when the cap should be lowered.
+  **(designer's call)** The numbers. ADO measures load by resource use, not
+  request count, so the default cap is a starting point to tune (section 13).
 - A failed scan is recorded with its error and shown in the tray and the UI.
   The next scheduled scan tries again from the same watermark.
 - ADO answers a bad PAT with a sign-in page and HTTP 203, not 401. The client
@@ -606,7 +618,7 @@ Review  [Reason: all] [Status: awaiting review] [Found in: all sprints] [Only wh
 
 ### 9.4 Settings
 
-Connection, scan interval, tracking start date and backfill progress, bug and
+Connection, scan interval, request rate limit, tracking start date and backfill progress, bug and
 story types, estimate field, state mapping, iteration root, area filter,
 excluded work item ids, not-a-defect reasons, rule switches,
 provisional sprint count, developers, start with Windows, scan log, export
@@ -677,6 +689,10 @@ needs a fix if it turns out differently.
   links are noticed within the hour. If it does not, including links edited
   from the other item or removed, the daily reconcile (7.1) still catches them
   within a day. Check which is true so the delay is known.
+- **The request rate is low enough.** Run the first history backfill at the
+  default cap and read the scan log. If it reports waits, lower the cap. Also
+  confirm which rate-limit headers ADO actually sends, since the early
+  slow-down depends on them.
 - **Day-precision change queries with a one-day overlap** find everything.
 - **The sprint-dates call** returns start and finish dates for every sprint
   the team uses, at whatever depth the tree has.
