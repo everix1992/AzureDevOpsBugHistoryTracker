@@ -1,7 +1,7 @@
 # Azure DevOps Bug History Tracker: design
 
 Date: 2026-12-01
-Status: approved 2026-12-01
+Status: approved 2026-12-01; revised the same day after an adversarial review
 
 Throughout this document, "sprint" and "iteration" mean the same thing.
 Decisions are marked **(decided)** when the project owner made them in the
@@ -54,7 +54,9 @@ teammates by hand.
 - **Hidden incompleteness.** A chart must never look complete when half the
   bugs behind it are unattributed.
 - **Leaking data.** No PAT, real name, organisation name or real work item
-  content may reach the public repository, test fixtures, logs or screenshots.
+  content may reach the public repository, test fixtures or screenshots. The
+  PAT never appears in logs. The local database and local logs do hold real
+  work item content; they live outside the repository.
 
 ## 3. Constraints
 
@@ -124,10 +126,23 @@ across several stories.
   `%LOCALAPPDATA%\AzureDevOpsBugHistoryTracker\`, accessed through EF Core.
 - **PAT:** stored in Windows Credential Manager. The API accepts a new PAT but
   never returns one. The PAT never appears in logs.
+- **Where the PAT may be sent:** only to `https://dev.azure.com/…` or
+  `https://{name}.visualstudio.com/…`. Any other project URL is rejected at
+  setup. The client never follows a redirect with the PAT attached, and builds
+  every request URL from the configured project URL, never from a URL returned
+  in a response.
+- **Changing the project:** once data has been stored, changing the project
+  URL requires an explicit reset that clears stored items, reviews and scan
+  state. Work item ids mean nothing across projects.
 - **Network:** the web server binds to `127.0.0.1` only, on a configurable
   port. It rejects requests whose `Host` header is not the local address, and
   state-changing requests whose `Origin` is not the app itself, so a web page
-  in the user's browser cannot drive it.
+  in the user's browser cannot drive it. It also forbids being embedded in
+  another page (`Content-Security-Policy: frame-ancestors 'none'`).
+- **Accepted risk:** **(decided)** the UI has no sign-in. Another Windows
+  account on the same machine could reach it. The app is for a single-user
+  laptop, where any program running as the owner can already read the
+  database and the stored PAT.
 - **Single instance:** a second launch opens the dashboard in the first.
 - **Start with Windows:** an optional setting.
 
@@ -164,34 +179,52 @@ reported as "PAT invalid or expired", distinct from other failures.
 - **Developer list.** The people who count as developers (section 9.5).
 - **Bug types and story types.** Lists of work item type names in settings.
   Defaults: `Bug`, and `User Story`.
+- **Not-a-defect reasons.** A list in settings of closing reasons (the ADO
+  `Reason` field) that mean a bug was not a real defect: a duplicate, working
+  as designed, could not be reproduced. The settings page offers the reasons
+  found on stored bugs. The list starts empty.
 
 ### 6.2 Which bugs are in scope
 
 A bug is in scope when all of these hold:
 
-- It was created on or after the tracking start date, or it was still in a
-  New, In development or Resolved state when the app first saw it.
-  **(designer's call)**
+- It was created on or after the tracking start date. **(decided)** Nothing
+  else about its history matters, so the same start date always gives the
+  same set of bugs. To include older bugs, choose an earlier start date.
 - Its current state is not in the Ignored category.
+- Its closing reason is not a not-a-defect reason (6.1). Otherwise a duplicate
+  report would count twice and a rejected report would count at all.
+- It still exists as a bug in the project. A bug that has been deleted, moved
+  to another project or changed to another type is kept but marked gone (7.1).
 - Its area path passes the area filter: a list of included paths (default:
   the whole project) and a list of excluded paths. **(designer's call)**
 - Neither it nor any ancestor (parent, grandparent and so on) is on the
   exclusion list of work item ids. **(decided)** This is how a "production
   support" Feature or Epic is left out.
 
-Out-of-scope bugs are still stored, with the reason, so a later change to
-settings brings them in without a rescan.
+Out-of-scope bugs are still stored, with the reason. Related items and
+histories are fetched only for in-scope bugs, so a settings change that brings
+a bug into scope takes full effect at the next scan, which saving the settings
+starts. Changing the bug types, story types or estimate field needs a history
+backfill to pick up items never stored; the settings page says so and offers
+to run it.
 
 ### 6.3 Who developed an item
 
-For a story (or a bug chosen as a cause, section 6.5):
+For a story (or a bug chosen as a cause, section 6.7), up to a cut-off moment:
 
-1. Read its revision history.
+1. Read its revision history, ignoring revisions after the cut-off.
 2. Collect everyone it was assigned to in any revision whose state is in the
    In development category.
 3. Keep only people on the developer list.
 
 The result is the item's developers. It may be empty.
+
+The cut-off stops a later developer inheriting an earlier one's bug. When
+attributing a bug, the cut-off is the moment the bug was created: someone who
+picked the story up after the bug was raised cannot have caused it. When
+crediting points (8.2), the cut-off is the moment development first finished
+(6.4).
 
 ### 6.4 Which sprint an item belongs to
 
@@ -217,10 +250,11 @@ root. Its tree also shows two things the definition must survive:
 When a date has to be placed in a sprint and more than one sprint's range
 contains it, the one with the latest start date wins.
 
-An item's **development sprint** is the sprint of its iteration path at the
-first revision where it moved from an In development state to a Resolved or
+An item's **development sprint** is the sprint it was in during the last
+revision before it first moved from an In development state to a Resolved or
 Closed state. **(designer's call)** Stories often change sprint while waiting
-for QA, so the closing sprint would be wrong. The first exit is used because a
+for QA, so the closing sprint would be wrong. The revision that makes the move
+is not used either, because one save can change both the state and the sprint. The first exit is used because a
 story sent back for rework was still mostly built before that exit.
 
 Fallbacks, in order:
@@ -275,8 +309,8 @@ A reviewer can:
 
 - **Attribute** the bug to one or more items. The items may be stories or
   other bugs (a regression caused by a fix: the developer who fixed that bug
-  takes it). If a chosen item has no developer, the reviewer must also pick
-  the developer from the developer list.
+  takes it). The reviewer may name the developer for any chosen item, from the
+  developer list, and must when the item has none.
 - Mark it **no developer cause** (a requirements gap, an environment problem).
   It is then left out of the metrics.
 - **Defer** it. It stays in the queue.
@@ -290,7 +324,25 @@ type and state), along with which were chosen. This log can be exported as
 JSON. It exists so that patterns for new automatic rules can be found later.
 **(decided)** in purpose; **(designer's call)** in content.
 
-### 6.8 Unreviewed bugs
+### 6.8 Spot-checking the rules
+
+**(decided)** A single related story is not proof of cause, so the rules are
+measured instead of trusted. The review page has a separate spot-check mode:
+
+- It serves a small random sample of bugs the rules settled automatically.
+  It is opt-in. The normal queue stays the bugs that need review.
+- It is blind. The page does not show which item the rule picked, the bug's
+  current attribution, or which candidates are Related links. Related stories
+  and the other stories under the bug's parent are shown as one list, ordered
+  by when development finished. **(designer's call)** Azure DevOps itself
+  still shows the links if the reviewer opens the bug there.
+- The reviewer decides as in a normal review. The decision is stored as a
+  review and replaces the automatic attribution.
+- Each spot-check also records the rule and the item it had picked. The page
+  reports, per rule, how many spot-checks were done and in how many the
+  reviewer chose exactly the rule's pick.
+
+### 6.9 Unreviewed bugs
 
 **(decided)** A bug that needs review is never counted against anyone. It
 appears only in the coverage figures (section 8.3).
@@ -314,18 +366,37 @@ Each scan:
    all stories in milestone 2), fetches its revisions if the stored revision
    number is behind.
 6. Re-runs attribution (and, in milestone 2, points credit).
-7. Records the scan and moves the watermark forward, only on success.
+7. Records the scan and moves the watermark to the moment the scan started,
+   only on success.
 
 Because step 2 goes by change date, a link added to an old bug is picked up.
 This matters: links are often added late in a bug's life.
 
+**Daily reconcile.** Change dates cannot be trusted to catch everything, so
+once a day a scan also re-fetches every stored bug, and every stored ancestor
+of a bug, by id. This catches:
+
+- a link added, removed or replaced without the bug's change date moving, on
+  settled bugs as well as ones awaiting review;
+- a Feature moved under (or out from under) an excluded item;
+- a bug that was deleted, moved to another project or changed to another
+  type. ADO no longer returns it as a bug, so it is marked gone and drops out
+  of scope (6.2).
+
+At the motivating project's size this is under twenty requests.
+
+**Consistency.** Scans, backfill steps and every other write (settings,
+reviews, people) run one at a time. A stored item is never replaced by a
+lower revision number. A query that comes back at ADO's 20,000-result cap
+fails the scan, and the watermark stays where it was.
+
 Only the fields the app uses are stored from each revision: state, assignee,
-iteration id and path, change date and revision number.
+iteration id and path, estimate, change date and revision number.
 
 ### 7.2 Tracking start date and history
 
 - The **tracking start date** defaults to the day of first setup. **(decided)**
-  Regular scans ignore bugs that were finished before scanning began.
+  Bugs created before it are out of scope.
 - A **history scan** is requested by choosing an earlier start date.
   **(decided)** The feature; **(designer's call)** the mechanics: the app
   backfills one calendar month of bugs (by created date) at a time, from the
@@ -363,6 +434,10 @@ All need only the **Work Items (Read)** PAT scope.
 The first three were exercised against the real project by a survey script
 during design. The last two were not (section 13).
 
+The sprints call asks for the tree to a fixed depth. If any iteration at that
+depth reports children, the tree was cut short and the scan fails instead of
+mistaking a container for a sprint.
+
 ## 8. Metrics
 
 ### 8.1 Milestone 1: raw counts
@@ -381,7 +456,25 @@ For a selected range of sprints and set of developers:
 - **Provisional sprints.** The most recent sprints (two by default, a setting)
   are shaded. Bugs against them are still arriving, so they look better than
   they are.
-- **Filter.** All attributed bugs, or reviewed ones only.
+- **Filter.** All attributed bugs, automatic ones only, or reviewed ones only.
+  "Automatic only" exists for comparisons: the owner is likely to review bugs
+  where they are a candidate first, which raises their own count relative to
+  developers whose bugs are still waiting. The comparison table shows how many
+  of each developer's bugs came from review.
+- **Fixed follow-up window.** **(decided)** Bugs keep arriving for months, so
+  a recent sprint looks better only because it is young. With a window of N
+  days switched on, a bug counts only if it was raised within N days of the
+  causing item's development finishing, and a sprint is charted only once N
+  days have passed since it ended. Every charted sprint has then had the same
+  time to collect bugs. The page shows how long bugs typically take to appear
+  (median and 80th percentile days from development finishing to the bug
+  being raised) so the owner can choose N. With the window off, the
+  provisional shading above applies.
+- **Lower bounds.** Every count is labelled as a minimum. Next to the trend,
+  the page shows how many bugs found during or after the selected sprints are
+  still awaiting review, since any of them could land on a sprint shown.
+- **No sprint.** Attributed weight whose development sprint could not be
+  determined (6.4) is shown as its own total, so it never silently drops out.
 
 ### 8.2 Milestone 2: points
 
@@ -389,6 +482,16 @@ For a selected range of sprints and set of developers:
   credited to its developers (6.3) in its development sprint (6.4), split
   evenly. Stories now in an Ignored state earn nothing. Stories that have not
   left development yet earn nothing yet.
+- **Same population as the bugs.** A story earns points only if it passes the
+  same area filter and excluded-ancestor list that bugs do (6.2). Otherwise a
+  developer with excluded work would get its points but not its bugs.
+- **Estimate as delivered.** The points are the estimate the story had when
+  development first finished, read from its history, so a later re-estimate
+  does not rewrite past rates.
+- **Missing numbers.** A developer with zero points in a sprint has no rate
+  for it (shown as a gap, not zero or infinity). The page reports what share
+  of delivered stories had an estimate, and separately counts bugs attributed
+  to work that earned no points (a bug fix, or a story with no estimate).
 - This needs every story in the project, not only those linked to bugs, so
   the scanner starts tracking all story-type items from the tracking start
   date.
@@ -433,7 +536,10 @@ Coverage, by sprint found
    and has a test button.
 2. **Tracking start date.** Today, or earlier to backfill.
 3. **States.** The app reads the real states of each bug and story type. The
-   user sorts each into a category.
+   user sorts each into a category. Later, the settings page also lists any
+   state found in stored history that the type no longer has, because old
+   revisions still use it. An unmapped state never hides an item; it is
+   flagged for mapping.
 4. **Scope.** The iteration root (6.4), included and excluded area paths, and
    work item ids whose descendants are excluded.
 5. **Developers.** Offered after the first scan (9.5).
@@ -466,14 +572,16 @@ Review  [Reason: all] [Status: awaiting review] [Found in: all sprints] [Only wh
 - Filters: review reason, status (so settled bugs can be found and changed),
   sprint found, and "only where I am a candidate".
 - The user tells the app which developer they are, in settings.
+- A "Spot-check" switch turns the page into the blind sample of section 6.8,
+  with the per-rule agreement figures shown above the list.
 
 ### 9.4 Settings
 
 Connection, scan interval, tracking start date and backfill progress, bug and
 story types, estimate field, state mapping, iteration root, area filter,
-excluded work item ids, rule switches,
-provisional sprint count, developers, start with Windows, scan log, and export
-of the review log.
+excluded work item ids, not-a-defect reasons, rule switches,
+provisional sprint count, developers, start with Windows, scan log, export
+of the review log, and the reset that changing the project requires.
 
 ### 9.5 Developers
 
@@ -489,10 +597,11 @@ their display name.
 Conceptual, not a schema:
 
 - **Work item:** id, type, title, state, created and changed dates, revision
-  number, area path, iteration path, parent id, estimate, severity.
+  number, area path, iteration path, parent id, estimate, severity, closing
+  reason, and whether it is gone from ADO.
 - **Link:** source id, target id, link type.
 - **Revision:** work item id, revision number, change date, state, assignee,
-  iteration id, iteration path.
+  iteration id, iteration path, estimate.
 - **Person:** ADO identity, display name, is developer, is active, is me.
 - **Sprint:** iteration id, path, name, start date, finish date.
 - **Attribution** and **share:** section 6.6.
@@ -535,9 +644,10 @@ requests to split multi-developer stories.
 None of these could be checked during design. Each has a stated fallback or
 needs a fix if it turns out differently.
 
-- **A link added to a bug changes the bug's changed date.** The scan relies on
-  this to notice late links. If it does not, the scanner must also re-fetch
-  links for bugs that still need review.
+- **A link added to a bug changes the bug's changed date.** If it does, late
+  links are noticed within the hour. If it does not, including links edited
+  from the other item or removed, the daily reconcile (7.1) still catches them
+  within a day. Check which is true so the delay is known.
 - **Day-precision change queries with a one-day overlap** find everything.
 - **The sprint-dates call** returns start and finish dates for every sprint
   the team uses, at whatever depth the tree has.
