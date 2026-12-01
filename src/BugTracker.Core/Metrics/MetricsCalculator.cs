@@ -45,9 +45,8 @@ public static class MetricsCalculator
             {
                 if (window is { } w && (share.LagDays is not { } lag || lag > w)) continue;
 
-                if (share.SprintIterationId is null) { noSprint += share.Weight; continue; }
                 var sprint = calendar.ById(share.SprintIterationId);
-                if (sprint is null) continue;
+                if (sprint is null || sprint.Start > today) { noSprint += share.Weight; continue; }
                 if (sprint.Start < settings.TrackingStartDate)
                 {
                     Add(before, share.DeveloperKey, share.Weight);

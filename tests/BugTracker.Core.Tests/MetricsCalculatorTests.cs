@@ -94,6 +94,18 @@ public class MetricsCalculatorTests
     public void SharesWithoutSprint_GoToNoSprintBugs()
         => Assert.Equal(0.5, Run([A(AttributionMethod.Rule, S(DevA, null, 0.5))]).NoSprintBugs, 9);
 
+    [Fact]
+    public void SharesInUnknownSprint_GoToNoSprintBugs()
+        => Assert.Equal(0.5, Run([A(AttributionMethod.Rule, S(DevA, 9999, 0.5))]).NoSprintBugs, 9);
+
+    [Fact]
+    public void SharesInFutureSprint_GoToNoSprintBugs()
+    {
+        var r = Run([A(AttributionMethod.Rule, S(DevA, 6, 1))]);
+        Assert.Equal(1, r.NoSprintBugs, 9);
+        Assert.DoesNotContain(r.Sprints, s => s.SprintId == 6);
+    }
+
     private static List<Attribution> Mixed() =>
         [A(AttributionMethod.Rule, S(DevA, 3)), A(AttributionMethod.Review, S(DevA, 3))];
 
