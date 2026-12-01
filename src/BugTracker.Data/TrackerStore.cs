@@ -51,6 +51,7 @@ public sealed class TrackerStore(IDbContextFactory<TrackerDbContext> factory)
     public async Task UpsertWorkItemsAsync(IReadOnlyCollection<WorkItem> items, IReadOnlyCollection<WorkItemLink> links)
     {
         await using var db = await factory.CreateDbContextAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
         var ids = items.Select(i => i.Id).ToList();
         var existing = await db.WorkItems.Where(w => ids.Contains(w.Id)).ToDictionaryAsync(w => w.Id);
         var accepted = new HashSet<int>();
@@ -76,6 +77,7 @@ public sealed class TrackerStore(IDbContextFactory<TrackerDbContext> factory)
         foreach (var l in links.Where(l => accepted.Contains(l.SourceId)).Distinct())
             db.Links.Add(new LinkRow { SourceId = l.SourceId, TargetId = l.TargetId, LinkType = l.LinkType });
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
     }
 
     private static WorkItem Copy(WorkItem w) => new()
@@ -105,6 +107,7 @@ public sealed class TrackerStore(IDbContextFactory<TrackerDbContext> factory)
     public async Task ReplaceRevisionsAsync(int workItemId, IReadOnlyCollection<Revision> revisions)
     {
         await using var db = await factory.CreateDbContextAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
         await db.Revisions.Where(r => r.WorkItemId == workItemId).ExecuteDeleteAsync();
         db.Revisions.AddRange(revisions.Select(r => new RevisionRow
         {
@@ -113,6 +116,7 @@ public sealed class TrackerStore(IDbContextFactory<TrackerDbContext> factory)
             Estimate = r.Estimate,
         }));
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
     }
 
     public async Task UpsertPeopleAsync(IReadOnlyCollection<(string Key, string DisplayName)> people)
@@ -149,10 +153,12 @@ public sealed class TrackerStore(IDbContextFactory<TrackerDbContext> factory)
     public async Task ReplaceIterationsAsync(IReadOnlyCollection<IterationNode> nodes)
     {
         await using var db = await factory.CreateDbContextAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
         await db.Iterations.ExecuteDeleteAsync();
         db.Iterations.AddRange(nodes.Select(n => new IterationRow
             { Id = n.Id, Path = n.Path, Name = n.Name, Start = n.Start, Finish = n.Finish }));
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
     }
 
     public async Task<Snapshot> LoadSnapshotAsync(TrackerSettings settings)
@@ -183,6 +189,7 @@ public sealed class TrackerStore(IDbContextFactory<TrackerDbContext> factory)
     public async Task ReplaceAttributionsAsync(IReadOnlyCollection<Attribution> attributions)
     {
         await using var db = await factory.CreateDbContextAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
         await db.Shares.ExecuteDeleteAsync();
         await db.Attributions.ExecuteDeleteAsync();
         foreach (var a in attributions)
@@ -200,6 +207,7 @@ public sealed class TrackerStore(IDbContextFactory<TrackerDbContext> factory)
             }));
         }
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
     }
 
     public async Task<IReadOnlyList<Attribution>> GetAttributionsAsync()

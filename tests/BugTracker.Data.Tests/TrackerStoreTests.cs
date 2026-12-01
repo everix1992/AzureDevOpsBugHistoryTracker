@@ -249,6 +249,44 @@ public sealed class TrackerStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task ReplaceRevisions_FailedInsert_KeepsOldRevisions()
+    {
+        await _store.ReplaceRevisionsAsync(7, [Rev(7, 1), Rev(7, 2), Rev(7, 3)]);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => _store.ReplaceRevisionsAsync(7, [Rev(7, 5), Rev(7, 5)]));
+
+        Assert.Equal(3, (await _store.GetStoredRevsAsync())[7]);
+        var snap = await _store.LoadSnapshotAsync(new TrackerSettings());
+        Assert.Equal([1, 2, 3], snap.RevisionsByItem[7].Select(r => r.Rev));
+    }
+
+    [Fact]
+    public async Task ReplaceIterations_FailedInsert_KeepsOldIterations()
+    {
+        var old = new IterationNode(1, "Demo\\Sprint 1", "Sprint 1", new DateOnly(2026, 1, 5), new DateOnly(2026, 1, 16));
+        await _store.ReplaceIterationsAsync([old]);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => _store.ReplaceIterationsAsync([old with { Id = 2 }, old with { Id = 2 }]));
+
+        var snap = await _store.LoadSnapshotAsync(new TrackerSettings { IterationRootPath = "Demo" });
+        Assert.Equal(1, Assert.Single(snap.Calendar.Sprints).IterationId);
+    }
+
+    [Fact]
+    public async Task ReplaceAttributions_FailedInsert_KeepsOldAttributions()
+    {
+        var old = new Attribution(1, AttributionStatus.Attributed, AttributionMethod.Rule, "SameParent", null, null,
+            false, null, [new AttributionShare(1, 10, "dev-a", 5, 1, 2)]);
+        await _store.ReplaceAttributionsAsync([old]);
+        var dup = new Attribution(2, AttributionStatus.NeedsReview, null, null, ReviewReason.NoRelatedStory, null,
+            false, null, []);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => _store.ReplaceAttributionsAsync([dup, dup]));
+
+        Assert.Equivalent(new[] { old }, await _store.GetAttributionsAsync(), strict: true);
+    }
+
+    [Fact]
     public async Task Migrate_CreatesSchemaOnEmptyFile()
     {
         var options = new DbContextOptionsBuilder<TrackerDbContext>()
