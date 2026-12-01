@@ -1,4 +1,4 @@
-using BugTracker.Core.Attribution;
+using BugTracker.Core.Engine;
 using BugTracker.Core.Model;
 using static BugTracker.Core.Tests.SnapshotBuilder;
 
@@ -12,7 +12,7 @@ public class AttributionEngineTests
         .Sprint(3, "2026-03", "2026-03-01", "2026-03-31")
         .Feature(10);
 
-    private static Model.Attribution Run(SnapshotBuilder builder, int bugId = 500)
+    private static Attribution Run(SnapshotBuilder builder, int bugId = 500)
     {
         var (s, settings) = builder.Build();
         return Assert.Single(AttributionEngine.Run(s, settings), a => a.BugId == bugId);
@@ -21,7 +21,7 @@ public class AttributionEngineTests
     private static ReviewDecision Decision(ReviewOutcome outcome, params ReviewChoice[] choices)
         => new(500, outcome, choices, new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc), "[]");
 
-    private static void AssertOutdated(Model.Attribution a)
+    private static void AssertOutdated(Attribution a)
     {
         Assert.Equal(AttributionStatus.NeedsReview, a.Status);
         Assert.Equal(ReviewReason.ReviewOutdated, a.ReviewReason);

@@ -1,7 +1,7 @@
 using BugTracker.Core.Model;
 using BugTracker.Core.Sprints;
 
-namespace BugTracker.Core.Attribution;
+namespace BugTracker.Core.Engine;
 
 public sealed class Snapshot
 {

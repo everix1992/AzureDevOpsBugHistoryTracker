@@ -1,7 +1,7 @@
 using BugTracker.Core.Model;
 using BugTracker.Core.Settings;
 
-namespace BugTracker.Core.Attribution;
+namespace BugTracker.Core.Engine;
 
 public static class ScopeRules
 {

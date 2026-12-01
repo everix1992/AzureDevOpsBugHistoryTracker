@@ -1,7 +1,7 @@
 using BugTracker.Core.Model;
 using BugTracker.Core.Settings;
 
-namespace BugTracker.Core.Attribution;
+namespace BugTracker.Core.Engine;
 
 /// <summary>Either <see cref="StoryId"/> and <see cref="Rule"/> are set (the bug is attributed to that story),
 /// or only <see cref="Reason"/> is (the bug needs review).</summary>

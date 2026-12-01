@@ -1,4 +1,4 @@
-using BugTracker.Core.Attribution;
+using BugTracker.Core.Engine;
 using BugTracker.Core.Model;
 using static BugTracker.Core.Tests.SnapshotBuilder;
 
@@ -6,20 +6,20 @@ namespace BugTracker.Core.Tests;
 
 public class ScopeRulesTests
 {
-    private static Model.Attribution Run(SnapshotBuilder builder)
+    private static Attribution Run(SnapshotBuilder builder)
     {
         var (s, settings) = builder.Build();
         return Assert.Single(AttributionEngine.Run(s, settings), a => a.BugId == 500);
     }
 
-    private static void AssertOutOfScope(Model.Attribution a, OutOfScopeReason reason)
+    private static void AssertOutOfScope(Attribution a, OutOfScopeReason reason)
     {
         Assert.Equal(AttributionStatus.OutOfScope, a.Status);
         Assert.Equal(reason, a.OutOfScopeReason);
         Assert.Empty(a.Shares);
     }
 
-    private static void AssertInScope(Model.Attribution a)
+    private static void AssertInScope(Attribution a)
     {
         Assert.NotEqual(AttributionStatus.OutOfScope, a.Status);
         Assert.Null(a.OutOfScopeReason);

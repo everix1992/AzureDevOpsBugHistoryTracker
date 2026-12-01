@@ -1,4 +1,4 @@
-using BugTracker.Core.Attribution;
+using BugTracker.Core.Engine;
 using BugTracker.Core.Model;
 using BugTracker.Core.Sprints;
 

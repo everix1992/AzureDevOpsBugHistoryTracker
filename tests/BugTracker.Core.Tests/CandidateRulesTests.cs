@@ -1,4 +1,4 @@
-using BugTracker.Core.Attribution;
+using BugTracker.Core.Engine;
 using BugTracker.Core.Model;
 using static BugTracker.Core.Tests.SnapshotBuilder;
 
@@ -11,20 +11,20 @@ public class CandidateRulesTests
         .Developers("dev-a", "dev-b")
         .Feature(10).Feature(11);
 
-    private static Model.Attribution Run(SnapshotBuilder builder)
+    private static Attribution Run(SnapshotBuilder builder)
     {
         var (s, settings) = builder.Build();
         return Assert.Single(AttributionEngine.Run(s, settings), a => a.BugId == 500);
     }
 
-    private static void AssertNeedsReview(Model.Attribution a, ReviewReason reason)
+    private static void AssertNeedsReview(Attribution a, ReviewReason reason)
     {
         Assert.Equal(AttributionStatus.NeedsReview, a.Status);
         Assert.Equal(reason, a.ReviewReason);
         Assert.Empty(a.Shares);
     }
 
-    private static void AssertAttributedTo(Model.Attribution a, int storyId, string rule)
+    private static void AssertAttributedTo(Attribution a, int storyId, string rule)
     {
         Assert.Equal(AttributionStatus.Attributed, a.Status);
         Assert.Equal(AttributionMethod.Rule, a.Method);

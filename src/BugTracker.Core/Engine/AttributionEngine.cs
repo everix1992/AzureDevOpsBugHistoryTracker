@@ -1,14 +1,14 @@
 using BugTracker.Core.Model;
 using BugTracker.Core.Settings;
 
-namespace BugTracker.Core.Attribution;
+namespace BugTracker.Core.Engine;
 
 public static class AttributionEngine
 {
     /// <summary>One attribution per bug-type item, ordered by bug id. Scope is checked first; a review decision
     /// then always wins over the automatic rules. <c>Method</c> is null unless the bug was settled: attributed,
     /// or reviewed as having no developer cause.</summary>
-    public static IReadOnlyList<Model.Attribution> Run(Snapshot s, TrackerSettings settings)
+    public static IReadOnlyList<Attribution> Run(Snapshot s, TrackerSettings settings)
     {
         var states = new StateMap(settings);
         var bugTypes = new HashSet<string>(settings.BugTypes, StringComparer.OrdinalIgnoreCase);
@@ -19,7 +19,7 @@ public static class AttributionEngine
             .ToList();
     }
 
-    private static Model.Attribution Attribute(WorkItem bug, Snapshot s, TrackerSettings settings, StateMap states)
+    private static Attribution Attribute(WorkItem bug, Snapshot s, TrackerSettings settings, StateMap states)
     {
         var found = s.Calendar.Containing(bug.CreatedUtc)?.IterationId;
 
@@ -39,10 +39,10 @@ public static class AttributionEngine
         };
     }
 
-    private static Model.Attribution MarkDeferred(Model.Attribution a)
+    private static Attribution MarkDeferred(Attribution a)
         => a.Status == AttributionStatus.NeedsReview ? a with { Deferred = true } : a;
 
-    private static Model.Attribution FromRules(WorkItem bug, Snapshot s, TrackerSettings settings, StateMap states,
+    private static Attribution FromRules(WorkItem bug, Snapshot s, TrackerSettings settings, StateMap states,
         int? found)
     {
         var outcome = CandidateRules.Evaluate(bug, s, settings, states);
@@ -55,7 +55,7 @@ public static class AttributionEngine
             shares);
     }
 
-    private static Model.Attribution FromReview(WorkItem bug, ReviewDecision review, Snapshot s, StateMap states,
+    private static Attribution FromReview(WorkItem bug, ReviewDecision review, Snapshot s, StateMap states,
         int? found)
     {
         var causes = new List<(WorkItem Item, IReadOnlyList<string> Developers)>();
@@ -80,7 +80,7 @@ public static class AttributionEngine
             Shares(bug, causes, s, states));
     }
 
-    private static Model.Attribution NeedsReview(WorkItem bug, ReviewReason reason, int? found)
+    private static Attribution NeedsReview(WorkItem bug, ReviewReason reason, int? found)
         => new(bug.Id, AttributionStatus.NeedsReview, null, null, reason, null, false, found, []);
 
     // The bug's creation is the cut-off: someone who first held the item after the bug was raised cannot have caused it.
