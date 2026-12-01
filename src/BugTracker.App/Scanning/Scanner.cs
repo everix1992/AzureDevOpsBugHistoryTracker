@@ -279,17 +279,19 @@ public sealed class Scanner(TrackerStore store, IAdoClientFactory ado, TimeProvi
     private async Task FetchRevisionsWhenBehindAsync(Session session, IEnumerable<WorkItem> items, CancellationToken ct)
     {
         var storedRevs = await store.GetStoredRevsAsync();
-        var people = new List<(string Key, string DisplayName)>();
         foreach (var item in items.OrderBy(i => i.Id))
         {
             if (storedRevs.GetValueOrDefault(item.Id) >= item.Rev) continue;
             var revisions = await session.FetchRevisionsAsync(item.Id, ct);
-            await store.ReplaceRevisionsAsync(item.Id,
-                revisions.Select(r => AdoMapper.ToRevision(r, session.Settings.EstimateField)).ToList());
+            // People go in before the history: once the history is stored the item is no longer behind, so a scan
+            // that fails later would never come back for them.
+            var people = new List<(string Key, string DisplayName)>();
             foreach (var revision in revisions)
                 if (AdoMapper.ToPerson(revision) is { } person) people.Add(person);
+            if (people.Count > 0) await store.UpsertPeopleAsync(people);
+            await store.ReplaceRevisionsAsync(item.Id,
+                revisions.Select(r => AdoMapper.ToRevision(r, session.Settings.EstimateField)).ToList());
         }
-        if (people.Count > 0) await store.UpsertPeopleAsync(people);
     }
 
     private static IEnumerable<WorkItem> InScopeBugs(Snapshot snapshot, Session session)

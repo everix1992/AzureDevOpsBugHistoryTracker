@@ -145,6 +145,10 @@ public sealed class ScannerFixture : IDisposable
         Touch(id, at);
     }
 
+    /// <summary>Drops the field without moving the item's rev or changed date.</summary>
+    public void RemoveField(int id, string field)
+        => Update(id, i => i with { Fields = i.Fields.Where(kv => kv.Key != field).ToDictionary() });
+
     public void Remove(int id) => Ado.Items.RemoveAll(i => i.Id == id);
 
     public async Task SetWatermarkAsync(DateOnly watermark)
@@ -260,6 +264,9 @@ public sealed class CountingClientFactory(FakeAdoClient fake) : IAdoClientFactor
     public Exception? CreateFailure { get; set; }
     public Exception? RevisionsFailure { get; set; }
 
+    /// <summary>When set, <see cref="RevisionsFailure"/> applies to this item's revisions only.</summary>
+    public int? RevisionsFailureItemId { get; set; }
+
     public IAdoClient Create()
     {
         Created++;
@@ -284,7 +291,7 @@ public sealed class CountingClientFactory(FakeAdoClient fake) : IAdoClientFactor
         }
 
         public Task<IReadOnlyList<AdoRevision>> GetRevisionsAsync(int id, CancellationToken ct)
-            => owner.RevisionsFailure is { } failure
+            => owner.RevisionsFailure is { } failure && (owner.RevisionsFailureItemId ?? id) == id
                 ? Task.FromException<IReadOnlyList<AdoRevision>>(failure)
                 : fake.GetRevisionsAsync(id, ct);
 

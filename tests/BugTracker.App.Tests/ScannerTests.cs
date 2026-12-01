@@ -432,6 +432,42 @@ public sealed class ScannerTests
     }
 
     [Fact]
+    public async Task InterruptedScan_KeepsPeopleOfStoredHistories()
+    {
+        const string devC = "dev-c@example.test";
+        using var f = await CreateAsync();
+        f.AddStory(100, parent: null, created: f.DaysAgo(20), developer: devC, finished: f.DaysAgo(15));
+        f.AddStory(101, parent: null, created: f.DaysAgo(20), developer: DevA, finished: f.DaysAgo(15));
+        f.AddBug(500, created: f.TodayAt(9), related: [100, 101]);
+        // Histories are fetched in id order, so 100's is stored before 101's fails.
+        f.Factory.RevisionsFailure = new AdoRequestException("Azure DevOps request failed with status 500.");
+        f.Factory.RevisionsFailureItemId = 101;
+
+        var failed = await f.Scanner.RunRegularAsync(default);
+        f.Factory.RevisionsFailure = null;
+        var retried = await f.Scanner.RunRegularAsync(default);
+
+        Assert.Equal((ScanResult.Failed, ScanResult.Succeeded), (failed.Result, retried.Result));
+        Assert.Contains(devC, (await f.Store.GetPeopleAsync()).Select(p => p.Key));
+    }
+
+    [Theory]
+    [InlineData("demo")]
+    [InlineData(null)]
+    public async Task Reconcile_KeepsBugWhoseProjectMatchesOrIsMissing(string? project)
+    {
+        using var f = await ScannedAttributedBugAsync();
+
+        if (project is null) f.RemoveField(500, TeamProject);
+        else f.SetField(500, TeamProject, project);
+        f.Time.Advance(TimeSpan.FromDays(1));
+        await f.Scanner.RunRegularAsync(default);
+
+        Assert.False((await f.StoredItemsAsync())[500].IsGone);
+        Assert.Equal(AttributionStatus.Attributed, (await f.AttributionOfAsync(500)).Status);
+    }
+
+    [Fact]
     public async Task Cancellation_IsRecorded_AndWatermarkKept()
     {
         using var f = await CreateAsync();
