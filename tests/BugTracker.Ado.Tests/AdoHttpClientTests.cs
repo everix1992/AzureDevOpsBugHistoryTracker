@@ -307,8 +307,56 @@ public class AdoHttpClientTests
         rig.Time.Advance(TimeSpan.Zero);
         await rig.Client.GetStatesAsync("Bug", default);
 
-        if (expectedSeconds == 0) Assert.DoesNotContain(rig.Delays, d => d > TimeSpan.FromSeconds(1));
+        if (expectedSeconds == 0)
+        {
+            Assert.Equal(0, rig.Client.ThrottleWaits);
+            Assert.Equal([TimeSpan.FromSeconds(0.5)], rig.Delays);
+        }
         else Assert.Equal([TimeSpan.FromSeconds(expectedSeconds)], rig.Delays);
+    }
+
+    [Fact]
+    public async Task Pacing_AppliesAfterShortRetryAfter()
+    {
+        var rig = new Rig(maxRequestsPerMinute: 30);
+        var sends = new List<DateTimeOffset>();
+        var calls = 0;
+        rig.Handler.Default = _ =>
+        {
+            sends.Add(rig.Time.GetUtcNow());
+            return ++calls == 1
+                ? WithHeaders(new HttpResponseMessage(HttpStatusCode.TooManyRequests), ("Retry-After", "1"))
+                : StubHandler.States();
+        };
+
+        await rig.Client.GetStatesAsync("Bug", default);
+
+        Assert.Equal(1, rig.Client.ThrottleWaits);
+        Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)], rig.Delays);
+        Assert.True(sends[1] - sends[0] >= TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
+    public async Task Pacing_AppliesAfterNearLimitPauseShorterThanSpacing()
+    {
+        var rig = new Rig(maxRequestsPerMinute: 30);
+        var sends = new List<DateTimeOffset>();
+        var reset = rig.Time.GetUtcNow().AddSeconds(1).ToUnixTimeSeconds().ToString();
+        var calls = 0;
+        rig.Handler.Default = _ =>
+        {
+            sends.Add(rig.Time.GetUtcNow());
+            return ++calls == 1
+                ? States(("X-RateLimit-Limit", "200"), ("X-RateLimit-Remaining", "30"), ("X-RateLimit-Reset", reset))
+                : StubHandler.States();
+        };
+
+        await rig.Client.GetStatesAsync("Bug", default);
+        await rig.Client.GetStatesAsync("Bug", default);
+
+        Assert.Equal(1, rig.Client.ThrottleWaits);
+        Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)], rig.Delays);
+        Assert.True(sends[1] - sends[0] >= TimeSpan.FromSeconds(2));
     }
 
     [Fact]

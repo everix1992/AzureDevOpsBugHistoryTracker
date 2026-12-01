@@ -199,11 +199,10 @@ public sealed class AdoHttpClient : IAdoClient
         await _gate.WaitAsync(ct);
         try
         {
-            var waitedBeforeSend = await WaitForPendingThrottle(ct);
+            await WaitForPendingThrottle(ct);
             for (var retries = 0; ; retries++)
             {
-                if (!waitedBeforeSend) await Pace(ct);
-                waitedBeforeSend = false;
+                await Pace(ct);
 
                 using var request = makeRequest();
                 request.Headers.Authorization = new AuthenticationHeaderValue("Basic", _authorization);
@@ -218,7 +217,6 @@ public sealed class AdoHttpClient : IAdoClient
                     if (retries >= MaxRetries)
                         throw new AdoRequestException("Azure DevOps kept answering 429 Too Many Requests; giving up.", status);
                     await ThrottleWait(RetryAfter(response) ?? TimeSpan.FromSeconds(DefaultWaitSeconds), ct);
-                    waitedBeforeSend = true;
                     continue;
                 }
                 if (status is HttpStatusCode.Unauthorized or HttpStatusCode.NonAuthoritativeInformation)
@@ -247,20 +245,17 @@ public sealed class AdoHttpClient : IAdoClient
         }
     }
 
-    private async Task<bool> WaitForPendingThrottle(CancellationToken ct)
+    private async Task WaitForPendingThrottle(CancellationToken ct)
     {
-        var waited = false;
         foreach (var until in new[] { _retryAfterUntil, _nearLimitUntil })
         {
             if (until is null) continue;
             var remaining = until.Value - _time.GetUtcNow();
             if (remaining <= TimeSpan.Zero) continue;
             await ThrottleWait(remaining, ct);
-            waited = true;
         }
         _retryAfterUntil = null;
         _nearLimitUntil = null;
-        return waited;
     }
 
     private async Task ThrottleWait(TimeSpan wait, CancellationToken ct)
