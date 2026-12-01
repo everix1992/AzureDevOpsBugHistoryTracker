@@ -1,0 +1,46 @@
+{
+  "count": 2,
+  "value": [
+    {
+      "id": 100,
+      "rev": 4,
+      "fields": {
+        "System.TeamProject": "Demo",
+        "System.WorkItemType": "Bug",
+        "System.Title": "Totals are wrong on the summary page",
+        "System.State": "Closed",
+        "System.Reason": "Duplicate",
+        "System.CreatedDate": "2026-03-02T09:00:00Z",
+        "System.ChangedDate": "2026-03-09T14:30:00Z",
+        "System.AreaPath": "Demo\\Web",
+        "System.IterationId": 12,
+        "System.IterationPath": "Demo\\2026-03",
+        "System.AssignedTo": { "displayName": "Developer A", "id": "dev-a@example.test", "uniqueName": "dev-a@example.test" },
+        "Microsoft.VSTS.Scheduling.StoryPoints": 3,
+        "Microsoft.VSTS.Common.Severity": "2 - High"
+      },
+      "relations": [
+        { "rel": "System.LinkTypes.Related", "url": "https://dev.azure.com/demo-org/_apis/wit/workItems/101", "attributes": { "name": "Related" } },
+        { "rel": "System.LinkTypes.Hierarchy-Reverse", "url": "https://dev.azure.com/demo-org/_apis/wit/workItems/50", "attributes": { "name": "Parent" } },
+        { "rel": "ArtifactLink", "url": "vstfs:///Git/Commit/aaaa%2fbbbb%2fcccc", "attributes": { "name": "Fixed in Commit" } },
+        { "rel": "AttachedFile", "url": "https://dev.azure.com/demo-org/_apis/wit/attachments/0f0f0f0f", "attributes": { "name": "screenshot.png" } }
+      ]
+    },
+    {
+      "id": 101,
+      "rev": 2,
+      "fields": {
+        "System.TeamProject": "Demo",
+        "System.WorkItemType": "User Story",
+        "System.Title": "Show totals on the summary page",
+        "System.State": "Coding",
+        "System.CreatedDate": "2026-02-20T08:00:00Z",
+        "System.ChangedDate": "2026-03-01T08:00:00Z",
+        "System.AreaPath": "Demo\\Web",
+        "System.IterationId": 12,
+        "System.IterationPath": "Demo\\2026-03"
+      },
+      "relations": []
+    }
+  ]
+}

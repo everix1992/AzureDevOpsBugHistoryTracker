@@ -1,0 +1,8 @@
+{
+  "count": 3,
+  "value": [
+    { "name": "New", "color": "b2b2b2", "category": "Proposed" },
+    { "name": "Coding", "color": "007acc", "category": "InProgress" },
+    { "name": "Closed", "color": "339933", "category": "Completed" }
+  ]
+}

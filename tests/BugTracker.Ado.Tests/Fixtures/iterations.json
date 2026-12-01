@@ -1,0 +1,15 @@
+{
+  "id": 1, "identifier": "00000000-0000-0000-0000-000000000001", "name": "Demo", "structureType": "iteration", "hasChildren": true, "path": "\\Demo\\Iteration",
+  "children": [
+    {
+      "id": 2, "name": "Past", "structureType": "iteration", "hasChildren": true, "path": "\\Demo\\Iteration\\Past",
+      "children": [
+        { "id": 10, "name": "2026-01", "structureType": "iteration", "hasChildren": false, "path": "\\Demo\\Iteration\\Past\\2026-01",
+          "attributes": { "startDate": "2026-01-01T00:00:00Z", "finishDate": "2026-01-31T00:00:00Z" } }
+      ]
+    },
+    { "id": 11, "name": "2026-03", "structureType": "iteration", "hasChildren": false, "path": "\\Demo\\Iteration\\2026-03",
+      "attributes": { "startDate": "2026-03-01T00:00:00Z", "finishDate": "2026-03-31T00:00:00Z" } },
+    { "id": 3, "name": "Backlog", "structureType": "iteration", "hasChildren": false, "path": "\\Demo\\Iteration\\Backlog" }
+  ]
+}
