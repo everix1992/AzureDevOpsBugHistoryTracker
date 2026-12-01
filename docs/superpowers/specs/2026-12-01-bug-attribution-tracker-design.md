@@ -136,8 +136,9 @@ across several stories.
   state. Work item ids mean nothing across projects.
 - **Network:** the web server binds to `127.0.0.1` only, on a configurable
   port. It rejects requests whose `Host` header is not the local address, and
-  state-changing requests whose `Origin` is not the app itself, so a web page
-  in the user's browser cannot drive it. It also forbids being embedded in
+  state-changing requests that lack the app's own custom header, which a page
+  from another site cannot send, so a web page in the user's browser cannot
+  drive it. Read requests never write anything and never call Azure DevOps. It also forbids being embedded in
   another page (`Content-Security-Policy: frame-ancestors 'none'`).
 - **Accepted risk:** **(decided)** the UI has no sign-in. Another Windows
   account on the same machine could reach it. The app is for a single-user
@@ -320,8 +321,11 @@ Any attribution, including an automatic one, can be reviewed and changed.
 Each review also stores a snapshot of the candidates it was shown and facts
 about each (was it a related link, same parent as the bug, created before the
 bug, days between its development finishing and the bug being raised, its
-type and state), along with which were chosen. This log can be exported as
-JSON. It exists so that patterns for new automatic rules can be found later.
+type and state), along with which were chosen. The snapshot covers exactly the
+candidates the page showed, which the page sends back with the decision. The
+reviews form a log: reviewing a bug again adds an entry that becomes the
+effective decision, and earlier entries are never erased. This log can be
+exported as JSON. It exists so that patterns for new automatic rules can be found later.
 **(decided)** in purpose; **(designer's call)** in content.
 
 ### 6.8 Spot-checking the rules
@@ -338,9 +342,15 @@ measured instead of trusted. The review page has a separate spot-check mode:
   still shows the links if the reviewer opens the bug there.
 - The reviewer decides as in a normal review. The decision is stored as a
   review and replaces the automatic attribution.
-- Each spot-check also records the rule and the item it had picked. The page
-  reports, per rule, how many spot-checks were done and in how many the
-  reviewer chose exactly the rule's pick.
+- Each spot-check also records the rule and the item it had picked. Both are
+  fixed when the sample is drawn, not when the decision is saved. If the
+  automatic attribution has changed in between, the decision is refused and
+  the bug is dropped from the sample.
+- The reviewer can skip a sampled bug. A skip records nothing, and the bug
+  stays eligible for later samples. There is no "defer" in spot-check mode.
+- The page reports, per rule, how many spot-checks were completed and in how
+  many the reviewer chose exactly the rule's pick. A later re-review of the
+  same bug does not change these figures.
 
 ### 6.9 Unreviewed bugs
 
@@ -362,9 +372,12 @@ Each scan:
 3. Fetches the changed items with their links, and stores them.
 4. For each in-scope bug, makes sure its related items and its chain of
    ancestors are stored, fetching any that are missing.
-5. For every item whose history is needed (candidate causes in milestone 1,
-   all stories in milestone 2), fetches its revisions if the stored revision
-   number is behind.
+5. For every item whose history is needed (candidate and reviewed causes in
+   milestone 1, all stories in milestone 2), fetches its revisions if the
+   stored revision number is behind. For every in-scope bug that needs review,
+   it also stores the other stories under the bug's parent, with their
+   histories, so the review page and its "only where I am a candidate" filter
+   know who built them.
 6. Re-runs attribution (and, in milestone 2, points credit).
 7. Records the scan and moves the watermark to the moment the scan started,
    only on success.
@@ -373,17 +386,21 @@ Because step 2 goes by change date, a link added to an old bug is picked up.
 This matters: links are often added late in a bug's life.
 
 **Daily reconcile.** Change dates cannot be trusted to catch everything, so
-once a day a scan also re-fetches every stored bug, and every stored ancestor
-of a bug, by id. This catches:
+once a day a scan also re-fetches, by id, every stored bug, every stored
+ancestor of a bug, and every stored item that is a candidate or reviewed cause
+of an in-scope bug. This catches:
 
 - a link added, removed or replaced without the bug's change date moving, on
   settled bugs as well as ones awaiting review;
 - a Feature moved under (or out from under) an excluded item;
 - a bug that was deleted, moved to another project or changed to another
   type. ADO no longer returns it as a bug, so it is marked gone and drops out
-  of scope (6.2).
+  of scope (6.2);
+- a cause that was deleted, moved or changed to a type that is neither a
+  story nor a bug. It is marked gone, stops being a candidate, and a review
+  that chose it sends its bug back to the queue.
 
-At the motivating project's size this is under twenty requests.
+At the motivating project's size this is a few dozen requests.
 
 **Consistency.** Scans, backfill steps and every other write (settings,
 reviews, people) run one at a time. A stored item is never replaced by a
@@ -402,7 +419,14 @@ iteration id and path, estimate, change date and revision number.
   backfills one calendar month of bugs (by created date) at a time, from the
   new start date forward. Progress is saved after each month. The backfill
   can be cancelled and resumes where it stopped. Regular scans continue
-  alongside.
+  alongside: a regular scan that is due runs before the next backfill month,
+  and a month that fails is retried at the next cycle, not immediately.
+- **Overlapping requests.** A new backfill request while one is pending widens
+  the pending range to cover both. It never drops months that were still
+  waiting.
+- **Project reset.** Clearing data for a new project (section 5) starts over
+  exactly like first setup: regular scans from today, and a backfill from the
+  tracking start date if that date is in the past.
 - **Before the start date.** A bug in scope can be caused by a story developed
   before the tracking start date. Sprints that began before that date would
   show partial bug counts and no points, so they are not charted. Shares that
@@ -469,7 +493,10 @@ For a selected range of sprints and set of developers:
   time to collect bugs. The page shows how long bugs typically take to appear
   (median and 80th percentile days from development finishing to the bug
   being raised) so the owner can choose N. With the window off, the
-  provisional shading above applies.
+  provisional shading above applies. Each bug counts once in those figures,
+  however many developers or causes it is split between. A bug whose cause
+  has no known development-finish moment has an unknown delay: it is left out
+  of the figures and out of any windowed count, and reported as its own total.
 - **Lower bounds.** Every count is labelled as a minimum. Next to the trend,
   the page shows how many bugs found during or after the selected sprints are
   still awaiting review, since any of them could land on a sprint shown.
@@ -570,7 +597,9 @@ Review  [Reason: all] [Status: awaiting review] [Found in: all sprints] [Only wh
   recent first). The reviewer can also enter any work item id; the app fetches
   it if it is not stored.
 - Filters: review reason, status (so settled bugs can be found and changed),
-  sprint found, and "only where I am a candidate".
+  sprint found, and "only where I am a candidate". That filter counts every
+  kind of candidate, including the other stories under the bug's parent, so
+  it also finds bugs that have no links at all.
 - The user tells the app which developer they are, in settings.
 - A "Spot-check" switch turns the page into the blind sample of section 6.8,
   with the per-rule agreement figures shown above the list.
