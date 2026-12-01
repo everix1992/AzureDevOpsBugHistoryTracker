@@ -1,0 +1,1192 @@
+# Bug History Tracker, Milestone 1 (raw counts) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers-extended-cc:subagent-driven-development (recommended) or superpowers-extended-cc:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** A Windows tray app that scans an Azure DevOps project, attributes each bug to the developer whose story caused it, lets the owner review the unsettled ones, and charts bugs caused per developer per sprint.
+
+**Architecture:** One .NET 10 executable hosts an ASP.NET Core API, the built React app, a background scanner and a tray icon. All Azure DevOps access goes through `IAdoClient`; attribution and metrics are pure functions over a `Snapshot` loaded from SQLite. Attributions are derived data, recomputed from stored items, settings and review decisions after every scan or change.
+
+**Tech Stack:** .NET 10 (SDK 10.0.401), ASP.NET Core minimal APIs, EF Core 10 + SQLite, Windows Forms `NotifyIcon`, xUnit; React 19 + TypeScript + Vite, react-router, Recharts, Vitest; Node 26.
+
+**Spec:** `docs/superpowers/specs/2026-12-01-bug-attribution-tracker-design.md`. Read it before any task. Section numbers below (§) refer to it.
+
+**Out of this plan:** Milestone 2 (story points, §8.2) gets its own plan. The first real run against Azure DevOps (§13) can only be done by the owner on the work laptop; Task 16 writes the checklist for it.
+
+## Global Constraints
+
+- **No real data in the repository.** Fixtures, demo data, docs and screenshots use invented people (`dev-a@example.test`, "Developer A"), invented titles and the project name `Demo`. The owner's organisation, project, state names and counts never appear.
+- **The PAT is never logged, never returned by the API, never written to a file.** It lives only in Windows Credential Manager under the target `AzureDevOpsBugHistoryTracker:PAT`.
+- **Read-only against Azure DevOps.** Only the five calls in §7.4, API version `7.1`.
+- **The development machine cannot reach Azure DevOps.** Nothing in this plan may require a real ADO call. Do not claim real-ADO behaviour is verified.
+- **All timestamps are stored and compared in UTC.** Sprint dates are `DateOnly`.
+- **Share weights for one attributed bug sum to 1** (tolerance 1e-9).
+- **A review decision is never changed by a rule or a scan.**
+- **The web server binds to `127.0.0.1` only.** Every request's `Host` hostname must be `127.0.0.1` or `localhost`. Every non-GET request must carry the header `X-BugTracker: 1`. Violations get HTTP 403.
+- **C#:** `Nullable` enabled, `TreatWarningsAsErrors` true, file-scoped namespaces, namespace = project name + folder.
+- **Tests first.** Each task's tests are written and seen failing before the code.
+- **Commits:** one per task at least, on the current branch, never pushed. End each message with:
+  ```
+  Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+  Claude-Session: https://claude.ai/code/session_01CnMmrXG7kZ5Eib1YgWWgnt
+  ```
+  A different session uses its own two lines.
+- **UI tasks (13 to 15):** load the `frontend-design:frontend-design` skill before building pages, and the `dataviz` skill before building charts.
+
+**User decisions (already made):**
+
+- One process with a browser UI; React front end; Windows only.
+- Attribution by rules plus review: "anything that is easily and confidently settled automatically is done so and the others are marked for my review."
+- Bugs awaiting review are never counted against anyone.
+- A bug counts against the sprint that caused it, not the sprint it was found in.
+- The causing story is found through a bug's Related links; the Parent link points at the Feature.
+- Developers pass the story itself around. Child tasks are ignored.
+- Pull requests are not consulted in this version.
+- Production-support bugs are excluded for now, by listing their Feature or Epic, but still stored.
+- Raw counts first; the points-normalised view is a later milestone.
+- A PAT with Work Items (Read) is entered at first-run setup.
+- History scans go back only as far as the owner chooses (this calendar year for now).
+- One sequence of sprints under one iteration root; finished sprints get moved under an archive node.
+
+## Review Focus
+
+1. **A state that is not in the state mapping** (added in ADO after setup). Expected: scans and attribution keep working, the item is treated as open and not ignored, and the status endpoint lists the unmapped states. Tests in Tasks 4 and 9.
+2. **A link whose target cannot be read** (deleted item, or one the PAT cannot see). Expected: the scan finishes, the link is ignored, and the bug goes to review instead of failing. Tests in Tasks 4 and 8.
+3. **A review decision that no longer resolves** (the chosen item's developer was unticked, or the item is gone). Expected: the bug returns to the review queue with reason `ReviewOutdated`; the decision itself is kept. Test in Task 4.
+4. **Two scans requested at once** ("Scan now" during a scheduled scan or a backfill). Expected: the second request is refused with HTTP 409 and no data is written twice. Test in Task 9.
+5. **A revision whose iteration is not a sprint** (deleted iteration, undated project iteration, or only one date set). Expected: the sprint comes from the date fallback; no exception. Tests in Tasks 2 and 3.
+
+---
+
+## File Structure
+
+```
+AzureDevOpsBugHistoryTracker.sln
+Directory.Build.props                 nullable, warnings as errors, net10.0 default
+.config/dotnet-tools.json             dotnet-ef
+src/BugTracker.Core/                  no dependencies; pure
+  Model/        WorkItem.cs  Revision.cs  Person.cs  Iteration.cs  Attribution.cs  ReviewDecision.cs  Note.cs  ScanRun.cs
+  Settings/     TrackerSettings.cs  StateMap.cs
+  Sprints/      SprintCalendar.cs
+  Attribution/  Snapshot.cs  DeveloperResolver.cs  DevelopmentSprintResolver.cs  ScopeRules.cs
+                CandidateRules.cs  AttributionEngine.cs  ReviewCandidates.cs
+  Metrics/      MetricsModels.cs  MetricsCalculator.cs
+src/BugTracker.Data/                  EF Core SQLite; references Core
+  TrackerDbContext.cs  TrackerStore.cs  ScanState.cs  Migrations/
+src/BugTracker.Ado/                   references Core
+  IAdoClient.cs  AdoModels.cs  AdoHttpClient.cs  AdoMapper.cs  AdoExceptions.cs  FakeAdoClient.cs  DemoDataset.cs
+src/BugTracker.App/                   net10.0-windows, WinExe; references all three
+  Program.cs  AppHost.cs  AppOptions.cs  AppPaths.cs
+  Security/     LocalRequestGuard.cs  ICredentialStore.cs  WindowsCredentialStore.cs  InMemoryCredentialStore.cs
+  Scanning/     IAdoClientFactory.cs  AdoClientFactory.cs  Scanner.cs  ScanCoordinator.cs
+  Tray/         TrayApplicationContext.cs  TrayIcons.cs  StartupRegistration.cs
+  Api/          StatusEndpoints.cs  SettingsEndpoints.cs  PeopleEndpoints.cs  ReviewEndpoints.cs
+                MetricsEndpoints.cs  NotesEndpoints.cs  Dtos.cs
+  wwwroot/      (build output of web/, git-ignored)
+web/                                  Vite + React + TypeScript; build.outDir = ../src/BugTracker.App/wwwroot
+  src/main.tsx  src/App.tsx  src/api/client.ts  src/api/types.ts
+  src/pages/    SetupPage.tsx  SettingsPage.tsx  ReviewPage.tsx  MetricsPage.tsx
+  src/components/  (per task)
+tests/BugTracker.Core.Tests/          SnapshotBuilder.cs + one test file per Core class
+tests/BugTracker.Data.Tests/
+tests/BugTracker.Ado.Tests/           Fixtures/*.json, StubHandler.cs
+tests/BugTracker.App.Tests/           net10.0-windows; TestApp.cs + scanner and API tests
+docs/first-real-run.md
+```
+
+---
+
+### Task 1: Scaffold the solution
+
+**Goal:** An empty solution with all projects, references, tooling and a web shell that builds and tests green.
+
+**Files:**
+- Create: `AzureDevOpsBugHistoryTracker.sln`, `Directory.Build.props`, `.gitignore`, `.gitattributes`, `.config/dotnet-tools.json`
+- Create: `src/BugTracker.Core/BugTracker.Core.csproj`, `src/BugTracker.Data/BugTracker.Data.csproj`, `src/BugTracker.Ado/BugTracker.Ado.csproj`, `src/BugTracker.App/BugTracker.App.csproj`, `src/BugTracker.App/Program.cs`
+- Create: `tests/BugTracker.Core.Tests/`, `tests/BugTracker.Data.Tests/`, `tests/BugTracker.Ado.Tests/`, `tests/BugTracker.App.Tests/` (each with a csproj and one `SmokeTest.cs`)
+- Create: `web/` (Vite React-TS template, plus `react-router`, `recharts`, `vitest`, `@testing-library/react`, `jsdom`)
+
+**Acceptance Criteria:**
+- [ ] `dotnet build` succeeds with zero warnings
+- [ ] `dotnet test` runs four test projects, all passing
+- [ ] `npm --prefix web run build` writes `src/BugTracker.App/wwwroot/index.html`
+- [ ] `.gitignore` covers `bin/`, `obj/`, `node_modules/`, `src/BugTracker.App/wwwroot/`, `*.db`, `*.db-*`, `.vs/`
+
+**Verify:** `dotnet build && dotnet test && npm --prefix web run build` → all succeed.
+
+**Steps:**
+
+- [ ] **Step 1:** Create the solution and projects with `dotnet new`. `BugTracker.App` uses `Microsoft.NET.Sdk.Web`, `<TargetFramework>net10.0-windows</TargetFramework>`, `<UseWindowsForms>true</UseWindowsForms>`, `<OutputType>WinExe</OutputType>`. `BugTracker.App.Tests` targets `net10.0-windows`. The other projects target `net10.0`.
+- [ ] **Step 2:** References: Data → Core; Ado → Core; App → Core, Data, Ado. Each test project references its subject; App.Tests also references Ado and Data.
+- [ ] **Step 3:** Packages: Data gets `Microsoft.EntityFrameworkCore.Sqlite` and `Microsoft.EntityFrameworkCore.Design` (10.x). App gets `Meziantou.Framework.Win32.CredentialManager`. App.Tests gets `Microsoft.AspNetCore.TestHost` and `Microsoft.Extensions.TimeProvider.Testing`. `.config/dotnet-tools.json` pins `dotnet-ef` 10.x.
+- [ ] **Step 4:** `Program.cs` is a placeholder `Main` that returns 0. Each `SmokeTest.cs` has one passing `[Fact]`.
+- [ ] **Step 5:** Scaffold `web/` with `npm create vite@latest web -- --template react-ts`. Set `build.outDir` to `../src/BugTracker.App/wwwroot` with `emptyOutDir: true`, and a dev proxy from `/api` to `http://127.0.0.1:5088`. Add a `test` script running `vitest run`.
+- [ ] **Step 6:** Run the Verify command.
+- [ ] **Step 7:** Commit: `chore: scaffold solution, projects and web shell`.
+
+---
+
+### Task 2: Core model, settings and sprint calendar
+
+**Goal:** The domain types every other project uses, the state mapping, and the rule for what counts as a sprint (§6.1, §6.4, §10).
+
+**Files:**
+- Create: `src/BugTracker.Core/Model/*.cs`, `src/BugTracker.Core/Settings/TrackerSettings.cs`, `src/BugTracker.Core/Settings/StateMap.cs`, `src/BugTracker.Core/Sprints/SprintCalendar.cs`
+- Test: `tests/BugTracker.Core.Tests/StateMapTests.cs`, `tests/BugTracker.Core.Tests/SprintCalendarTests.cs`
+
+**Acceptance Criteria:**
+- [ ] All types in the Interfaces block exist with exactly these names and members
+- [ ] An archive iteration with dated iterations beneath it is not a sprint; its dated children are
+- [ ] Iterations outside the root, or with only one date, are not sprints
+- [ ] `Containing` returns the sprint with the latest start when ranges overlap
+- [ ] `StateMap.Categorize` is case-insensitive and returns null for an unmapped state
+
+**Verify:** `dotnet test tests/BugTracker.Core.Tests` → all pass.
+
+**Interfaces:**
+
+```csharp
+// Model/WorkItem.cs
+public sealed class WorkItem {
+    public int Id { get; set; }            public string Type { get; set; } = "";
+    public string Title { get; set; } = ""; public string State { get; set; } = "";
+    public DateTime CreatedUtc { get; set; } public DateTime ChangedUtc { get; set; }
+    public int Rev { get; set; }           public string AreaPath { get; set; } = "";
+    public int? IterationId { get; set; }  public string IterationPath { get; set; } = "";
+    public int? ParentId { get; set; }     public double? Estimate { get; set; }
+    public string? Severity { get; set; }
+    public string StateWhenFirstSeen { get; set; } = ""; public DateTime FirstSeenUtc { get; set; }
+}
+public sealed record WorkItemLink(int SourceId, int TargetId, string LinkType);
+public static class LinkTypes {
+    public const string Related = "System.LinkTypes.Related";
+    public const string Parent  = "System.LinkTypes.Hierarchy-Reverse";
+    public const string Child   = "System.LinkTypes.Hierarchy-Forward";
+}
+// Model/Revision.cs
+public sealed record Revision(int WorkItemId, int Rev, DateTime ChangedUtc, string State,
+                              string? AssignedToKey, int? IterationId, string IterationPath);
+// Model/Person.cs
+public sealed class Person { public string Key { get; set; } = ""; public string DisplayName { get; set; } = "";
+    public bool IsDeveloper { get; set; } public bool IsActive { get; set; } = true; public bool IsMe { get; set; } }
+// Model/Iteration.cs
+public sealed record IterationNode(int Id, string Path, string Name, DateOnly? Start, DateOnly? Finish);
+public sealed record Sprint(int IterationId, string Path, string Name, DateOnly Start, DateOnly Finish);
+// Model/Attribution.cs
+public enum StateCategory { New, InDevelopment, Resolved, Closed, Ignored }
+public enum AttributionStatus { Attributed, NeedsReview, NoDeveloperCause, OutOfScope }
+public enum AttributionMethod { Rule, Review }
+public enum ReviewReason { NoRelatedStory, SeveralCandidates, NoDeveloperFound, ReviewOutdated }
+public enum OutOfScopeReason { BeforeStartDate, IgnoredState, AreaFilter, ExcludedAncestor }
+public sealed record AttributionShare(int BugId, int CauseItemId, string DeveloperKey, int? SprintIterationId, double Weight);
+public sealed record Attribution(int BugId, AttributionStatus Status, AttributionMethod? Method, string? Rule,
+    ReviewReason? ReviewReason, OutOfScopeReason? OutOfScopeReason, bool Deferred,
+    int? FoundSprintIterationId, IReadOnlyList<AttributionShare> Shares);
+// Model/ReviewDecision.cs
+public enum ReviewOutcome { Attribute, NoDeveloperCause, Defer }
+public sealed record ReviewChoice(int ItemId, string? DeveloperKey);
+public sealed record ReviewDecision(int BugId, ReviewOutcome Outcome, IReadOnlyList<ReviewChoice> Choices,
+    DateTime DecidedUtc, string CandidateSnapshotJson);
+// Model/Note.cs, Model/ScanRun.cs
+public sealed record Note(int Id, DateOnly Date, string Text);
+public enum ScanKind { Regular, Backfill }
+public enum ScanResult { Succeeded, Failed, AuthFailed, Cancelled }
+public sealed record ScanRun(int Id, ScanKind Kind, DateTime StartedUtc, DateTime? FinishedUtc, ScanResult Result,
+    int ItemsFetched, int RevisionsFetched, string? Error, string? Detail);
+// Settings/TrackerSettings.cs  (a record with init properties and these defaults)
+public sealed record TrackerSettings {
+    public string ProjectUrl { get; init; } = "";
+    public DateOnly TrackingStartDate { get; init; }
+    public string[] BugTypes { get; init; } = ["Bug"];
+    public string[] StoryTypes { get; init; } = ["User Story"];
+    public Dictionary<string, Dictionary<string, StateCategory>> States { get; init; } = new();
+    public string IterationRootPath { get; init; } = "";
+    public string[] IncludedAreaPaths { get; init; } = [];
+    public string[] ExcludedAreaPaths { get; init; } = [];
+    public int[] ExcludedAncestorIds { get; init; } = [];
+    public bool RequireCreatedBeforeBug { get; init; } = true;
+    public bool PreferSameParent { get; init; } = true;
+    public int ProvisionalSprintCount { get; init; } = 2;
+    public string EstimateField { get; init; } = "Microsoft.VSTS.Scheduling.StoryPoints";
+    public int ScanIntervalMinutes { get; init; } = 60;
+    public int Port { get; init; } = 5088;
+    public bool StartWithWindows { get; init; }
+}
+// Settings/StateMap.cs
+public sealed class StateMap {
+    public StateMap(TrackerSettings settings);
+    public StateCategory? Categorize(string workItemType, string state);
+}
+// Sprints/SprintCalendar.cs
+public sealed class SprintCalendar {
+    public static SprintCalendar Build(IEnumerable<IterationNode> nodes, string rootPath);
+    public IReadOnlyList<Sprint> Sprints { get; }   // ordered by Start, then Path
+    public Sprint? ById(int? iterationId);
+    public Sprint? Containing(DateTime utc);        // by UTC date; latest Start wins
+}
+```
+
+Iteration paths use the work item form, `Demo\2026-03`, with no leading backslash. An empty `rootPath` means the whole tree. A node is under the root when its path equals the root or starts with `root + "\"`, compared case-insensitively.
+
+**Steps:**
+
+- [ ] **Step 1: Write the failing tests.**
+
+| Test | Given | Expect |
+|---|---|---|
+| `Categorize_IsCaseInsensitive` | map `Bug: {"Coding": InDevelopment}` | `Categorize("bug","CODING") == InDevelopment` |
+| `Categorize_ReturnsNullForUnmappedState` | same map | `Categorize("Bug","Brand New State") == null` |
+| `Build_TreatsDatedArchiveAsContainer` | `Demo\Past` (2018-11-01..2018-11-30), `Demo\Past\2026-01` (2026-01-01..01-31), `Demo\2026-02` (02-01..02-28), `Demo\ProjectX` undated; root `Demo` | `Sprints` names are `["2026-01","2026-02"]` |
+| `Build_IgnoresNodesOutsideRoot` | adds `Other\2026-02` dated | still two sprints |
+| `Build_IgnoresNodeWithOnlyOneDate` | adds `Demo\Half` with start only | still two sprints |
+| `Containing_PicksLatestStartOnOverlap` | sprints A 03-01..03-31 and B 03-15..04-15 | `Containing(2026-03-20)` is B |
+| `Containing_ReturnsNullOutsideAnySprint` | the two sprints above | `Containing(2025-01-01) == null` |
+| `ById_ReturnsNullForNonSprintIteration` | id of `Demo\ProjectX`, and `null` | both return null |
+
+- [ ] **Step 2:** Run `dotnet test tests/BugTracker.Core.Tests` → fails to compile.
+- [ ] **Step 3:** Implement the types in the Interfaces block.
+- [ ] **Step 4:** Run the tests → pass.
+- [ ] **Step 5:** Commit: `feat(core): domain model, state map and sprint calendar`.
+
+---
+
+### Task 3: Developer and development-sprint resolution
+
+**Goal:** Work out who developed an item and which sprint its development belongs to (§6.3, §6.4).
+
+**Files:**
+- Create: `src/BugTracker.Core/Attribution/DeveloperResolver.cs`, `src/BugTracker.Core/Attribution/DevelopmentSprintResolver.cs`
+- Test: `tests/BugTracker.Core.Tests/DeveloperResolverTests.cs`, `tests/BugTracker.Core.Tests/DevelopmentSprintResolverTests.cs`
+
+**Acceptance Criteria:**
+- [ ] Developers are the distinct assignees of revisions whose state is `InDevelopment`, kept only if on the developer list, in order of first appearance
+- [ ] The development sprint is taken at the first revision that moves from `InDevelopment` to `Resolved` or `Closed`
+- [ ] Fallbacks apply in the order of §6.4 and never throw
+
+**Verify:** `dotnet test tests/BugTracker.Core.Tests --filter "FullyQualifiedName~Resolver"` → all pass.
+
+**Interfaces:**
+
+```csharp
+public static class DeveloperResolver {
+    public static IReadOnlyList<string> Resolve(string workItemType, IEnumerable<Revision> revisions,
+        StateMap states, IReadOnlySet<string> developerKeys);
+}
+public sealed record DevelopmentSprint(Sprint? Sprint, DateTime? DevFinishedUtc);
+public static class DevelopmentSprintResolver {
+    public static DevelopmentSprint Resolve(WorkItem item, IEnumerable<Revision> revisions,
+        StateMap states, SprintCalendar calendar);
+}
+```
+
+Revisions are processed in `Rev` order. The exit revision is the first revision `r[i]` where `r[i-1]` is `InDevelopment` and `r[i]` is `Resolved` or `Closed`. Then `DevFinishedUtc = r[i].ChangedUtc` and `Sprint = calendar.ById(r[i].IterationId) ?? calendar.Containing(r[i].ChangedUtc)`. With no exit revision, `DevFinishedUtc` is null and `Sprint = calendar.ById(item.IterationId)`.
+
+**Steps:**
+
+- [ ] **Step 1: Write the failing tests.** States used: `New`, `Coding` (InDevelopment), `Retired Coding` (InDevelopment), `Awaiting Test` (Resolved), `Closed`. Developer list: `dev-a`, `dev-b`.
+
+| Test | Given revisions (state / assignee / sprint) | Expect |
+|---|---|---|
+| `Resolve_DropsPeopleNotOnDeveloperList` | New/ba-a, Coding/dev-a, Coding/qa-a, Awaiting Test/qa-a | `["dev-a"]` |
+| `Resolve_ReturnsBothDevelopersInOrder` | Coding/dev-b, Coding/dev-a, Coding/dev-b | `["dev-b","dev-a"]` |
+| `Resolve_CountsEveryInDevelopmentState` | Retired Coding/dev-a | `["dev-a"]` |
+| `Resolve_IsEmptyWhenNeverInDevelopment` | New/dev-a, Closed/dev-a | empty |
+| `Sprint_UsesFirstExitDespiteLaterBounce` | Coding in S1, Awaiting Test in S1, Coding in S2, Awaiting Test in S2 | sprint S1; `DevFinishedUtc` = second revision's time |
+| `Sprint_FallsBackToDateWhenIterationIsUndated` | exit revision sits in undated `Demo\ProjectX`, changed 2026-02-10 | sprint `2026-02` |
+| `Sprint_FallsBackToDateWhenIterationIdUnknown` | exit revision has iteration id 9999, changed 2026-02-10 | sprint `2026-02` |
+| `Sprint_UsesCurrentIterationWhenStillInDevelopment` | Coding only; item's current iteration is S2 | sprint S2; `DevFinishedUtc` null |
+| `Sprint_IsNullWhenNothingMatches` | no exit; item's iteration undated | `Sprint` null |
+
+- [ ] **Step 2:** Run the Verify command → fails to compile.
+- [ ] **Step 3:** Implement both classes.
+- [ ] **Step 4:** Run the Verify command → pass.
+- [ ] **Step 5:** Commit: `feat(core): developer and development-sprint resolution`.
+
+---
+
+### Task 4: Attribution engine
+
+**Goal:** Turn a `Snapshot` and settings into one `Attribution` per bug, honouring scope rules, automatic rules and review decisions (§6.2, §6.5 to §6.8).
+
+**Files:**
+- Create: `src/BugTracker.Core/Attribution/Snapshot.cs`, `ScopeRules.cs`, `CandidateRules.cs`, `AttributionEngine.cs` (same folder)
+- Create: `tests/BugTracker.Core.Tests/SnapshotBuilder.cs`
+- Test: `tests/BugTracker.Core.Tests/ScopeRulesTests.cs`, `CandidateRulesTests.cs`, `AttributionEngineTests.cs`
+
+**Acceptance Criteria:**
+- [ ] Every item whose type is in `BugTypes` gets exactly one `Attribution`
+- [ ] Scope checks run in this order: `IgnoredState`, `ExcludedAncestor`, `AreaFilter`, `BeforeStartDate`
+- [ ] Rule steps 1 to 6 of §6.5 are implemented, with rule names `single-related-story` and `single-after-same-parent`
+- [ ] `RequireCreatedBeforeBug` and `PreferSameParent` switch steps 3 and 4 off
+- [ ] Weights split evenly across chosen items, then across each item's developers, and sum to 1
+- [ ] A review decision always wins over the rules; one that no longer resolves gives `NeedsReview` with `ReviewOutdated`
+- [ ] Links to items missing from the snapshot are ignored; unmapped states never put a bug out of scope
+
+**Verify:** `dotnet test tests/BugTracker.Core.Tests` → all pass.
+
+**Interfaces:**
+
+```csharp
+public sealed class Snapshot {
+    public required IReadOnlyDictionary<int, WorkItem> Items { get; init; }
+    public required ILookup<int, WorkItemLink> LinksBySource { get; init; }
+    public required ILookup<int, Revision> RevisionsByItem { get; init; }
+    public required SprintCalendar Calendar { get; init; }
+    public required IReadOnlySet<string> DeveloperKeys { get; init; }
+    public required IReadOnlyDictionary<int, ReviewDecision> Reviews { get; init; }
+}
+public static class ScopeRules {
+    public static OutOfScopeReason? Evaluate(WorkItem bug, Snapshot s, TrackerSettings settings, StateMap states);
+}
+public sealed record RuleOutcome(int? StoryId, string? Rule, ReviewReason? Reason);
+public static class CandidateRules {
+    public static RuleOutcome Evaluate(WorkItem bug, Snapshot s, TrackerSettings settings, StateMap states);
+}
+public static class AttributionEngine {
+    public static IReadOnlyList<Attribution> Run(Snapshot s, TrackerSettings settings);
+}
+```
+
+Decisions the tests do not fully pin:
+
+- **Date scope:** a bug is in by date when `CreatedUtc` (as a UTC date) is on or after `TrackingStartDate`, or when the category of `StateWhenFirstSeen` is `New`, `InDevelopment`, `Resolved` or unmapped.
+- **Area filter:** an empty include list means everything. A path matches a filter entry when equal to it or under it (`entry + "\"`), case-insensitively. Exclusion wins.
+- **Ancestors:** follow `ParentId` through `Items` for at most 20 hops, stopping on a repeat. The bug's own id counts.
+- **Rule outcomes:** no related story-type items, or none left after steps 2 and 3, gives `NoRelatedStory`. More than one left after step 4, or none left after step 4 when several entered it, gives `SeveralCandidates`. Exactly one left with no developers gives `NoDeveloperFound`.
+- **Review `Attribute`:** each choice's developers are `[choice.DeveloperKey]` when set, otherwise `DeveloperResolver` on the chosen item. If any chosen item is missing or yields no developers, the result is `NeedsReview` / `ReviewOutdated` with no shares.
+- **Review `Defer`:** evaluated as if there were no decision; if the result is `NeedsReview`, `Deferred` is true.
+- **`FoundSprintIterationId`** is `Calendar.Containing(bug.CreatedUtc)?.IterationId` for every attribution.
+- **`SnapshotBuilder`** is a fluent test helper. Minimum surface: `Sprint(id, name, start, finish)`, `Feature(id)`, `Story(id, parent, created, devBy, devSprint, state)`, `Bug(id, parent, created, related, state)`, `Developers(params keys)`, `Review(decision)`, `Settings(Func<TrackerSettings,TrackerSettings>)`, `Build()` returning `(Snapshot, TrackerSettings)`. `Story(... devBy: ["dev-a"], devSprint: 3)` generates revisions New → Coding (assigned to each developer in turn) → Awaiting Test inside that sprint.
+
+**Steps:**
+
+- [ ] **Step 1: Write `SnapshotBuilder` and the failing tests.** Example of the style:
+
+```csharp
+[Fact]
+public void SingleRelatedStory_IsAttributedToItsDeveloper_InDevelopmentSprint()
+{
+    var (s, settings) = new SnapshotBuilder()
+        .Sprint(1, "2026-01", "2026-01-01", "2026-01-31").Sprint(2, "2026-02", "2026-02-01", "2026-02-28")
+        .Developers("dev-a").Feature(10)
+        .Story(100, parent: 10, created: "2026-01-05", devBy: ["dev-a"], devSprint: 1)
+        .Bug(500, parent: 10, created: "2026-02-10", related: [100])
+        .Build();
+
+    var a = Assert.Single(AttributionEngine.Run(s, settings));
+
+    Assert.Equal(AttributionStatus.Attributed, a.Status);
+    Assert.Equal(AttributionMethod.Rule, a.Method);
+    Assert.Equal("single-related-story", a.Rule);
+    Assert.Equal(2, a.FoundSprintIterationId);
+    var share = Assert.Single(a.Shares);
+    Assert.Equal(new AttributionShare(500, 100, "dev-a", 1, 1.0), share);
+}
+```
+
+| Test | Given | Expect |
+|---|---|---|
+| `StoryCreatedAfterBug_IsDropped` | only related story created after the bug | `NeedsReview` / `NoRelatedStory` |
+| `CreatedBeforeRuleOff_KeepsLaterStory` | same, `RequireCreatedBeforeBug=false` | `Attributed` |
+| `TwoStories_OneUnderBugsParent_UsesSameParentRule` | stories 100 (parent 10) and 101 (parent 11); bug parent 10 | `Attributed` to 100, rule `single-after-same-parent` |
+| `SameParentRuleOff_NeedsReview` | same, `PreferSameParent=false` | `NeedsReview` / `SeveralCandidates` |
+| `TwoStoriesSameParent_NeedsReview` | both under parent 10 | `NeedsReview` / `SeveralCandidates` |
+| `NoRelatedLinks_NeedsReview` | bug with no links | `NeedsReview` / `NoRelatedStory` |
+| `OnlyRelatedToBug_NeedsReview` | bug related to another bug only | `NeedsReview` / `NoRelatedStory` |
+| `IgnoredStory_IsDropped` | single related story in an Ignored state | `NeedsReview` / `NoRelatedStory` |
+| `SingleStoryWithoutDeveloper_NeedsReview` | story developed only by `qa-a` | `NeedsReview` / `NoDeveloperFound` |
+| `StoryWithTwoDevelopers_SplitsHalfEach` | `devBy: ["dev-a","dev-b"]` | two shares, weight 0.5 each |
+| `RelatedLinkToMissingItem_IsIgnored` | related ids `[100, 9999]`; 9999 not in snapshot | `Attributed` to 100 |
+| `DuplicateRelatedLinks_CountOnce` | related ids `[100, 100]` | `Attributed` to 100 |
+| `ReviewDecision_BeatsTheRule` | rule would pick 100; review `Attribute` chose 101 | shares point at 101, method `Review` |
+| `ReviewToTwoItems_SplitsEvenly` | review chose 100 (dev-a) and 101 (dev-a, dev-b) | weights 0.5, 0.25, 0.25; sum 1 |
+| `ReviewWithDeveloperOverride_UsesIt` | choice `(102, "dev-b")` where 102 has no developer | one share for dev-b, weight 1 |
+| `ReviewToRelatedBug_UsesThatBugsFixer` | review chose bug 501, fixed by dev-b in sprint 1 | share `(500, 501, "dev-b", 1, 1.0)` |
+| `ReviewedNoDeveloperCause_HasNoShares` | outcome `NoDeveloperCause` | status `NoDeveloperCause`, shares empty |
+| `ReviewWhoseDeveloperWasUnticked_IsOutdated` | review chose 100; developer list is now empty | `NeedsReview` / `ReviewOutdated`, shares empty |
+| `ReviewWhoseItemIsGone_IsOutdated` | review chose 9999 | `NeedsReview` / `ReviewOutdated` |
+| `Deferred_StaysInQueueWithFlag` | outcome `Defer`, no related story | `NeedsReview`, `Deferred == true` |
+| `Scope_ClosedBeforeStart_IsOut` | created before start; first seen `Closed` | `OutOfScope` / `BeforeStartDate` |
+| `Scope_OpenWhenFirstSeen_IsIn` | created before start; first seen `Coding` | not `OutOfScope` |
+| `Scope_IgnoredState_IsOut` | current state Ignored | `OutOfScope` / `IgnoredState` |
+| `Scope_ExcludedGrandparent_IsOut` | bug → feature 10 → epic 1; `ExcludedAncestorIds=[1]` | `OutOfScope` / `ExcludedAncestor` |
+| `Scope_ParentCycle_Terminates` | 10's parent is 11, 11's parent is 10 | returns without hanging; not excluded |
+| `Scope_ExcludedAreaWins` | area `Demo\DBA`; include `Demo`, exclude `Demo\DBA` | `OutOfScope` / `AreaFilter` |
+| `Scope_UnmappedState_StaysIn` | current and first-seen state `Brand New State` | not `OutOfScope` |
+| `NonBugItems_GetNoAttribution` | snapshot with stories and features only | result empty |
+
+- [ ] **Step 2:** Run the Verify command → fails.
+- [ ] **Step 3:** Implement `Snapshot`, `ScopeRules`, `CandidateRules`, `AttributionEngine`.
+- [ ] **Step 4:** Run the Verify command → pass.
+- [ ] **Step 5:** Commit: `feat(core): attribution engine with scope rules, automatic rules and reviews`.
+
+---
+
+### Task 5: Metrics calculator
+
+**Goal:** Compute the trend, comparison, team median and coverage from attributions (§8.1, §8.3, §7.2 "before the start date").
+
+**Files:**
+- Create: `src/BugTracker.Core/Metrics/MetricsModels.cs`, `src/BugTracker.Core/Metrics/MetricsCalculator.cs`
+- Test: `tests/BugTracker.Core.Tests/MetricsCalculatorTests.cs`
+
+**Acceptance Criteria:**
+- [ ] A sprint is charted when it starts on or after `TrackingStartDate`, starts on or before `today`, and lies within the query's range
+- [ ] Bugs per developer per sprint is the sum of share weights
+- [ ] The last `ProvisionalSprintCount` charted sprints are flagged provisional
+- [ ] Shares in sprints that started before `TrackingStartDate` are totalled per developer as `BeforeTracking`; shares with no sprint are totalled as `NoSprintBugs`
+- [ ] Coverage counts bugs by the sprint they were found in
+- [ ] Empty input returns an empty result without throwing
+
+**Verify:** `dotnet test tests/BugTracker.Core.Tests --filter "FullyQualifiedName~Metrics"` → all pass.
+
+**Interfaces:**
+
+```csharp
+public sealed record MetricsQuery(int? FromSprintId, int? ToSprintId, IReadOnlyList<string>? DeveloperKeys,
+    bool ReviewedOnly, bool IncludeInactive);
+public sealed record SprintRef(int SprintId, string Name, DateOnly Start, DateOnly Finish, bool Provisional);
+public sealed record SprintPoint(int SprintId, double Bugs, double? Rolling3);
+public sealed record DeveloperSeries(string DeveloperKey, string DisplayName, bool IsMe, IReadOnlyList<SprintPoint> Points);
+public sealed record ComparisonRow(string DeveloperKey, string DisplayName, bool IsMe, double Bugs, double BeforeTracking);
+public sealed record CoverageRow(int SprintId, int Attributed, int AwaitingReview, int NoDeveloperCause, int OutOfScope);
+public sealed record MetricsResult(IReadOnlyList<SprintRef> Sprints, IReadOnlyList<DeveloperSeries> Series,
+    IReadOnlyList<SprintPoint> TeamMedian, IReadOnlyList<ComparisonRow> Comparison, double MedianBugs,
+    IReadOnlyList<CoverageRow> Coverage, double NoSprintBugs);
+public static class MetricsCalculator {
+    public static MetricsResult Compute(IReadOnlyList<Attribution> attributions, SprintCalendar calendar,
+        IReadOnlyList<Person> people, TrackerSettings settings, MetricsQuery query, DateOnly today);
+}
+```
+
+- **Developers shown:** people with `IsDeveloper`, and `IsActive` unless `IncludeInactive`, narrowed to `DeveloperKeys` when given. Every shown developer has a point for every charted sprint (zero when no shares).
+- **`Rolling3`:** the mean of this sprint and the two charted sprints before it; null for the first two charted sprints.
+- **Median:** of the shown developers' values; the mean of the middle two for an even count; 0 for none. `TeamMedian` is per sprint, `MedianBugs` is over the comparison totals.
+- **`ReviewedOnly`:** only shares from attributions whose `Method` is `Review` are counted. Coverage is unaffected.
+- **Range:** `FromSprintId`/`ToSprintId` are inclusive and null means open-ended. Provisional flags are decided before the range is applied.
+
+**Steps:**
+
+- [ ] **Step 1: Write the failing tests.** Calendar: monthly sprints 1 to 6 for January to June 2026. Start date 2026-02-01, today 2026-05-20.
+
+| Test | Given | Expect |
+|---|---|---|
+| `ChartedSprints_StartAtTrackingStart_AndStopAtToday` | as above | sprint ids `[2,3,4,5]` |
+| `LastTwoChartedSprints_AreProvisional` | as above | only 4 and 5 provisional |
+| `Bugs_AreSummedShareWeights` | dev-a has shares 1.0 and 0.5 in sprint 3 | dev-a's sprint 3 `Bugs == 1.5` |
+| `DeveloperWithNoShares_GetsZeroPoints` | dev-b has none | four points, all 0 |
+| `Rolling3_IsNullUntilThreeSprints` | dev-a bugs 3, 0, 3, 0 in sprints 2 to 5 | `Rolling3` = null, null, 2, 1 |
+| `SharesBeforeTrackingStart_GoToBeforeTracking` | dev-a share 1.0 in sprint 1 | comparison `BeforeTracking == 1`, `Bugs` excludes it |
+| `SharesWithoutSprint_GoToNoSprintBugs` | share with null sprint, weight 0.5 | `NoSprintBugs == 0.5` |
+| `ReviewedOnly_DropsRuleAttributions` | one rule-made and one reviewed bug for dev-a in sprint 3 | `Bugs == 1` |
+| `InactiveDevelopers_AreHiddenByDefault` | dev-c inactive | absent; present with `IncludeInactive` |
+| `Median_AveragesMiddleTwo` | comparison totals 1, 2, 4, 10 | `MedianBugs == 3` |
+| `Coverage_CountsByFoundSprint` | found in sprint 3: 2 attributed, 1 needs review, 1 no developer cause, 1 out of scope | row `(3, 2, 1, 1, 1)` |
+| `Range_NarrowsSprintsAndTotals` | `FromSprintId=3, ToSprintId=4` | sprints `[3,4]`; totals only from those |
+| `EmptyInput_ReturnsEmptyResult` | no attributions, no people, no sprints | all lists empty, no exception |
+
+- [ ] **Step 2:** Run the Verify command → fails.
+- [ ] **Step 3:** Implement the models and calculator.
+- [ ] **Step 4:** Run the Verify command → pass.
+- [ ] **Step 5:** Commit: `feat(core): metrics calculator`.
+
+---
+
+### Task 6: SQLite store
+
+**Goal:** Persist everything in §10 and load a `Snapshot` from it.
+
+**Files:**
+- Create: `src/BugTracker.Data/TrackerDbContext.cs`, `src/BugTracker.Data/TrackerStore.cs`, `src/BugTracker.Data/ScanState.cs`, `src/BugTracker.Data/Migrations/` (generated)
+- Test: `tests/BugTracker.Data.Tests/TrackerStoreTests.cs`
+
+**Acceptance Criteria:**
+- [ ] Every method in the Interfaces block round-trips against a temporary SQLite file
+- [ ] Re-upserting a work item keeps its original `StateWhenFirstSeen` and `FirstSeenUtc`, and replaces the links whose source is that item
+- [ ] `UpsertPeopleAsync` never changes `IsDeveloper`, `IsActive` or `IsMe`; setting `IsMe` on one person clears it on all others
+- [ ] `ReplaceAttributionsAsync` leaves review decisions untouched
+- [ ] `LoadSnapshotAsync` builds the calendar from `IterationRootPath` and the developer set from people with `IsDeveloper`
+
+**Verify:** `dotnet test tests/BugTracker.Data.Tests` → all pass.
+
+**Interfaces:**
+
+```csharp
+public sealed record ScanState(DateOnly? Watermark, DateOnly? BackfillNextMonth, DateOnly? BackfillUntil, bool BackfillCancelled);
+
+public sealed class TrackerStore {
+    public TrackerStore(IDbContextFactory<TrackerDbContext> factory);
+    public Task MigrateAsync();
+    public Task<TrackerSettings> GetSettingsAsync();                  // defaults when never saved
+    public Task SaveSettingsAsync(TrackerSettings settings);
+    public Task UpsertWorkItemsAsync(IReadOnlyCollection<WorkItem> items, IReadOnlyCollection<WorkItemLink> links);
+    public Task<IReadOnlyDictionary<int, int>> GetStoredRevsAsync();  // item id -> highest stored revision number, 0 if none
+    public Task<IReadOnlySet<int>> GetKnownIdsAsync();
+    public Task ReplaceRevisionsAsync(int workItemId, IReadOnlyCollection<Revision> revisions);
+    public Task UpsertPeopleAsync(IReadOnlyCollection<(string Key, string DisplayName)> people);
+    public Task<IReadOnlyList<Person>> GetPeopleAsync();
+    public Task SetPersonFlagsAsync(string key, bool isDeveloper, bool isActive, bool isMe);
+    public Task ReplaceIterationsAsync(IReadOnlyCollection<IterationNode> nodes);
+    public Task<Snapshot> LoadSnapshotAsync(TrackerSettings settings);
+    public Task ReplaceAttributionsAsync(IReadOnlyCollection<Attribution> attributions);
+    public Task<IReadOnlyList<Attribution>> GetAttributionsAsync();
+    public Task SaveReviewAsync(ReviewDecision decision);             // one per bug; replaces
+    public Task<IReadOnlyList<ReviewDecision>> GetReviewsAsync();
+    public Task<IReadOnlyList<Note>> GetNotesAsync();
+    public Task<Note> AddNoteAsync(DateOnly date, string text);
+    public Task DeleteNoteAsync(int id);
+    public Task<ScanRun> AddScanRunAsync(ScanRun run);                // returns it with its id
+    public Task<IReadOnlyList<ScanRun>> GetRecentScanRunsAsync(int count);
+    public Task<ScanState> GetScanStateAsync();
+    public Task SaveScanStateAsync(ScanState state);
+}
+```
+
+Settings and scan state are stored as JSON in a key/value table. `ReviewDecision.Choices` is stored as JSON. Schema, table names and indexes are the implementer's choice. Create the initial migration with `dotnet ef migrations add Initial --project src/BugTracker.Data`.
+
+**Steps:**
+
+- [ ] **Step 1: Write the failing tests.** Each test creates a store over a new file in a temp directory and deletes it afterwards.
+
+| Test | Expect |
+|---|---|
+| `Settings_DefaultThenRoundTrip` | fresh store returns `new TrackerSettings()` values; a saved record with a state map and arrays reads back equal |
+| `UpsertWorkItems_KeepsFirstSeenFields` | insert with `StateWhenFirstSeen="New"`, upsert again with `"Closed"` → still `"New"`; `State` updated |
+| `UpsertWorkItems_ReplacesLinksOfThatSource` | item 1 with links to 2 and 3, upsert item 1 with a link to 4 only → item 1 has one link, to 4 |
+| `ReplaceRevisions_AndStoredRevs` | store revisions 1 to 3 for item 7 → `GetStoredRevsAsync()[7] == 3` |
+| `UpsertPeople_NeverTouchesFlags` | set flags on `dev-a`, upsert again with a new display name → name changed, flags kept |
+| `SetPersonFlags_IsMeIsExclusive` | mark `dev-a` then `dev-b` as me → only `dev-b` is me |
+| `LoadSnapshot_BuildsCalendarAndDeveloperSet` | iterations under two roots, root set to one; two people, one a developer → calendar has that root's sprints; `DeveloperKeys` has one key; items, links, revisions and reviews are present |
+| `ReplaceAttributions_KeepsReviews` | save a review, replace attributions twice → review still returned; attributions and shares equal the second set |
+| `Notes_AddListDelete` | add two, delete one → one left |
+| `ScanRuns_RecentFirst` | add three → `GetRecentScanRunsAsync(2)` returns the latest two, newest first |
+| `ScanState_RoundTrip` | default is all null/false; saved value reads back equal |
+
+- [ ] **Step 2:** Run the Verify command → fails.
+- [ ] **Step 3:** Implement the context, the store and the initial migration.
+- [ ] **Step 4:** Run the Verify command → pass.
+- [ ] **Step 5:** Commit: `feat(data): SQLite store`.
+
+---
+
+### Task 7: Azure DevOps client
+
+**Goal:** The only code that talks to Azure DevOps, plus an in-memory fake and a demo dataset (§5 seams, §7.3, §7.4).
+
+**Files:**
+- Create: `src/BugTracker.Ado/IAdoClient.cs`, `AdoModels.cs`, `AdoExceptions.cs`, `AdoHttpClient.cs`, `AdoMapper.cs`, `FakeAdoClient.cs`, `DemoDataset.cs`
+- Create: `tests/BugTracker.Ado.Tests/StubHandler.cs`, `tests/BugTracker.Ado.Tests/Fixtures/{wiql,workitemsbatch,revisions-page1,revisions-page2,iterations,states,signin}.{json,html}`
+- Test: `tests/BugTracker.Ado.Tests/AdoHttpClientTests.cs`, `AdoMapperTests.cs`, `FakeAdoClientTests.cs`
+
+**Acceptance Criteria:**
+- [ ] Each `IAdoClient` method issues the request described below and parses the fixture response
+- [ ] A response that is not JSON, or has status 203 or 401, throws `AdoAuthenticationException`
+- [ ] Status 429 is retried after the `Retry-After` delay, at most 5 times; a `Retry-After` header on a successful response delays the next request
+- [ ] The PAT appears in no exception message
+- [ ] `FakeAdoClient` answers the same interface from in-memory lists; `DemoDataset.Build` returns one populated with invented data
+
+**Verify:** `dotnet test tests/BugTracker.Ado.Tests` → all pass.
+
+**Interfaces:**
+
+```csharp
+public interface IAdoClient {
+    Task<IReadOnlyList<int>> FindChangedSinceAsync(IReadOnlyCollection<string> types, DateOnly since, CancellationToken ct);
+    Task<IReadOnlyList<int>> FindCreatedBetweenAsync(IReadOnlyCollection<string> types, DateOnly fromInclusive, DateOnly toExclusive, CancellationToken ct);
+    Task<IReadOnlyList<int>> FindWhereStateNotInAsync(IReadOnlyCollection<string> types, IReadOnlyCollection<string> states, CancellationToken ct);
+    Task<IReadOnlyList<AdoWorkItem>> GetWorkItemsAsync(IReadOnlyCollection<int> ids, CancellationToken ct);
+    Task<IReadOnlyList<AdoRevision>> GetRevisionsAsync(int id, CancellationToken ct);
+    Task<IReadOnlyList<IterationNode>> GetIterationsAsync(CancellationToken ct);
+    Task<IReadOnlyList<string>> GetStatesAsync(string workItemType, CancellationToken ct);
+}
+public sealed record AdoRelation(string Rel, int TargetId);
+public sealed record AdoWorkItem(int Id, int Rev, IReadOnlyDictionary<string, JsonElement> Fields, IReadOnlyList<AdoRelation> Relations);
+public sealed record AdoRevision(int Id, int Rev, IReadOnlyDictionary<string, JsonElement> Fields);
+public sealed class AdoAuthenticationException : Exception { }
+public sealed class AdoRequestException : Exception { public HttpStatusCode? Status { get; } }
+
+public sealed class AdoHttpClient : IAdoClient {
+    public AdoHttpClient(HttpClient http, string projectUrl, string pat,
+                         Func<TimeSpan, CancellationToken, Task>? delay = null);
+}
+public static class AdoMapper {
+    public static WorkItem ToWorkItem(AdoWorkItem item, string estimateField, DateTime nowUtc);
+    public static IReadOnlyList<WorkItemLink> ToLinks(AdoWorkItem item);
+    public static Revision ToRevision(AdoRevision revision);
+    public static (string Key, string DisplayName)? ToPerson(AdoRevision revision);
+    public static string NormalizeIterationPath(string classificationNodePath);
+}
+public sealed class FakeAdoClient : IAdoClient {
+    public List<AdoWorkItem> Items { get; } = [];
+    public Dictionary<int, List<AdoRevision>> Revisions { get; } = [];
+    public List<IterationNode> Iterations { get; } = [];
+    public Dictionary<string, List<string>> States { get; } = [];
+    public Exception? FailWith { get; set; }          // thrown by every call when set
+    public List<string> Calls { get; } = [];          // e.g. "GetRevisions:100"
+}
+public static class DemoDataset { public static FakeAdoClient Build(DateOnly today); }
+```
+
+Requests (`{project}` is the project URL without a trailing slash or anything from `/_` on; `{org}` is `{project}` minus its last segment):
+
+| Method | Request |
+|---|---|
+| `Find*` | `POST {project}/_apis/wit/wiql?api-version=7.1`, body `{"query": "..."}`. Query: `SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND [System.WorkItemType] IN ('A','B') AND ...` with `[System.ChangedDate] >= 'yyyy-MM-dd'`, or `[System.CreatedDate] >= '…' AND [System.CreatedDate] < '…'`, or `[System.State] NOT IN (…)`. Single quotes in names are doubled. Returns `workItems[].id`. Exactly 20,000 results throws `AdoRequestException` ("result truncated"). |
+| `GetWorkItemsAsync` | `POST {org}/_apis/wit/workitemsbatch?api-version=7.1`, 200 ids per call, body `{"ids":[…],"$expand":"Relations","errorPolicy":"Omit"}`. Null entries in `value` are skipped. Only relations whose `rel` starts with `System.LinkTypes.` become `AdoRelation`; the target id is the last URL segment. |
+| `GetRevisionsAsync` | `GET {org}/_apis/wit/workItems/{id}/revisions?$top=200&$skip={n}&api-version=7.1`, repeated until a page has fewer than 200 entries. |
+| `GetIterationsAsync` | `GET {project}/_apis/wit/classificationnodes/iterations?$depth=14&api-version=7.1`. The tree is flattened, the root included. `Start`/`Finish` come from `attributes.startDate`/`finishDate` as UTC dates. Paths go through `NormalizeIterationPath`. |
+| `GetStatesAsync` | `GET {project}/_apis/wit/workitemtypes/{type}/states?api-version=7.1`, returns `value[].name`. |
+
+- **Auth:** header `Authorization: Basic base64(":" + pat)`.
+- **`NormalizeIterationPath`:** `\Demo\Iteration\2026-03` → `Demo\2026-03`; `\Demo\Iteration` → `Demo`.
+- **`ToWorkItem`:** reads `System.WorkItemType`, `System.Title`, `System.State`, `System.CreatedDate`, `System.ChangedDate`, `System.AreaPath`, `System.IterationId`, `System.IterationPath`, the estimate field and `Microsoft.VSTS.Common.Severity`. `ParentId` is the target of the `Parent` relation. `StateWhenFirstSeen` is the current state and `FirstSeenUtc` is `nowUtc`.
+- **Assignee key:** `System.AssignedTo` may be an object or a string. For an object the key is its `id`, else `uniqueName`, else `displayName`. For a string the key and display name are the string. Missing means null.
+- **Retry:** on 429 wait `Retry-After` seconds (30 if absent, capped at 300) through the `delay` function, then repeat.
+- **`DemoDataset`:** monthly sprints for the 8 months up to `today` under `Demo`, one archive node holding the oldest three, two undated project iterations, 3 features plus one "Support" feature, about 30 stories and 40 bugs across 4 developers, a QA and a BA, with states `New`, `Coding`, `Awaiting Test`, `Closed`, `Removed`. It must include at least one bug of each kind: single related story, two related stories under different features, two under the same feature, no links, related only to a bug, under the Support feature, and a story with two developers.
+
+**Steps:**
+
+- [ ] **Step 1: Write the fixtures and failing tests.** Fixtures follow the public API reference response shapes, with invented content.
+
+| Test | Expect |
+|---|---|
+| `FindChangedSince_PostsWiqlAndReturnsIds` | request URL and body as above for types `["Bug","User Story"]`, since 2026-03-01; returns the fixture ids |
+| `Find_EscapesQuotesInTypeNames` | type `O'Brien` appears as `'O''Brien'` |
+| `GetWorkItems_BatchesBy200_AndSkipsNulls` | 450 ids → 3 requests of 200, 200, 50; a null in `value` is skipped |
+| `GetWorkItems_KeepsOnlyWorkItemRelations` | fixture with Related, Parent, ArtifactLink, AttachedFile → two relations |
+| `GetRevisions_FollowsPagesUntilShort` | page 1 has 200, page 2 has 3 → 203 revisions, 2 requests |
+| `GetIterations_FlattensAndNormalises` | fixture tree → paths `Demo`, `Demo\Past`, `Demo\Past\2026-01`, …; dates as `DateOnly` |
+| `GetStates_ReturnsNames` | fixture → `["New","Coding","Closed"]` |
+| `SignInPage_ThrowsAuthentication` | 203 with `text/html` → `AdoAuthenticationException` |
+| `Unauthorized_ThrowsAuthentication` | 401 → `AdoAuthenticationException` |
+| `TooManyRequests_WaitsAndRetries` | 429 with `Retry-After: 7`, then 200 → one delay of 7 s, result returned |
+| `TooManyRequests_GivesUpAfterFive` | always 429 → `AdoRequestException` after 5 retries |
+| `ServerError_MessageOmitsPat` | 500 → `AdoRequestException` whose message lacks the PAT |
+| `Mapper_ReadsFieldsAndParent` | fixture item → every `WorkItem` field as listed above |
+| `Mapper_AssigneeObjectStringAndMissing` | keys: the object's `id`; the raw string; null |
+| `Fake_FiltersLikeTheRealQueries` | changed-since, created-between and state-not-in each return the matching ids |
+| `Demo_ContainsEveryBugKind` | each kind listed above is present; no string contains `@` outside `example.test` |
+
+- [ ] **Step 2:** Run the Verify command → fails.
+- [ ] **Step 3:** Implement the client, mapper, fake and demo dataset.
+- [ ] **Step 4:** Run the Verify command → pass.
+- [ ] **Step 5:** Commit: `feat(ado): Azure DevOps client, fake client and demo dataset`.
+
+---
+
+### Task 8: Scanner
+
+**Goal:** The scan pipeline of §7.1 and the month-by-month backfill of §7.2, tested against `FakeAdoClient`.
+
+**Files:**
+- Create: `src/BugTracker.App/Scanning/IAdoClientFactory.cs`, `src/BugTracker.App/Scanning/Scanner.cs`
+- Create: `tests/BugTracker.App.Tests/ScannerFixture.cs`
+- Test: `tests/BugTracker.App.Tests/ScannerTests.cs`
+
+**Acceptance Criteria:**
+- [ ] A regular scan runs the seven steps of §7.1 and stores attributions
+- [ ] The first regular scan also picks up bugs that are still open, however old
+- [ ] A link added to an already-scanned bug changes its attribution on the next scan
+- [ ] Revisions are fetched only when the stored revision number is behind
+- [ ] The watermark moves only when the scan succeeds; an authentication failure is recorded as `AuthFailed`
+- [ ] Backfill handles one calendar month per call and remembers where it is
+
+**Verify:** `dotnet test tests/BugTracker.App.Tests --filter "FullyQualifiedName~Scanner"` → all pass.
+
+**Interfaces:**
+
+```csharp
+public interface IAdoClientFactory { IAdoClient Create(); }   // throws AdoAuthenticationException when no PAT is stored
+
+public sealed class Scanner {
+    public Scanner(TrackerStore store, IAdoClientFactory ado, TimeProvider time, ILogger<Scanner> log);
+    public Task<ScanRun> RunRegularAsync(CancellationToken ct);
+    public Task<ScanRun?> RunBackfillMonthAsync(CancellationToken ct);      // null when no backfill is pending
+    public Task EnsureLoadedAsync(IReadOnlyCollection<int> ids, CancellationToken ct);  // items, links and revisions
+    public Task RecomputeAsync(CancellationToken ct);                       // re-run the engine, store attributions
+    public Task ScheduleBackfillAsync(DateOnly from, DateOnly until);       // sets BackfillNextMonth to the first of from's month
+}
+```
+
+Pipeline, shared by both scan kinds once the ids are found:
+
+1. Replace stored iterations from `GetIterationsAsync`.
+2. Find ids.
+   - Regular: `FindChangedSinceAsync(BugTypes + StoryTypes, since)`, where `since` is the watermark minus one day, or today when there is no watermark (Task 10 sets the watermark to the setup day when the app is first configured). While no regular scan has succeeded yet, also add `FindWhereStateNotInAsync(BugTypes, states mapped Closed or Ignored)`.
+   - Backfill: `FindCreatedBetweenAsync(BugTypes, monthStart, nextMonthStart)`.
+   - Of the ids found, keep every bug-type item, and other items only if their id is already stored.
+3. Fetch and upsert those items with their links.
+4. For every stored bug-type item, collect its `Related` targets and its chain of parents (up to 20 levels). Fetch and upsert any that are not stored. Ids the client does not return are skipped.
+5. For every `Related` target of a bug whose type is a story type or a bug type, fetch revisions when `GetStoredRevsAsync` is below the item's `Rev`. Upsert the people found.
+6. `RecomputeAsync`.
+7. Add a `ScanRun`. On success a regular scan sets the watermark to the scan's start date (UTC); a backfill advances `BackfillNextMonth` by one month and clears it once it passes `BackfillUntil`.
+
+Any exception ends the scan with `Failed` (`AuthFailed` for `AdoAuthenticationException`), stores the message in `Error`, and leaves the scan state unchanged. Cancellation gives `Cancelled`.
+
+**Steps:**
+
+- [ ] **Step 1: Write `ScannerFixture` and the failing tests.** The fixture gives each test a temp-file store, a `FakeAdoClient`, a `FakeTimeProvider`, and settings with the demo state map and `dev-a`/`dev-b` ticked as developers.
+
+| Test | Expect |
+|---|---|
+| `FirstScan_StoresBugStoryAndAttribution` | fake has feature, story (dev-a) and related bug created today → one `Attributed` attribution for dev-a; run `Succeeded`; watermark = today |
+| `FirstScan_PicksUpOldOpenBugs` | bug created a year ago, state `Coding`, unchanged since → stored and not `OutOfScope` |
+| `FirstScan_SkipsOldClosedBugs` | bug created and closed a year ago → not stored |
+| `UnknownStories_AreNotStored` | a changed story no bug relates to → not stored |
+| `LateLink_IsPickedUpOnNextScan` | scan; then add a Related link to the bug in the fake and bump its changed date and rev; scan → attribution goes from `NeedsReview` to `Attributed` |
+| `Revisions_FetchedOnlyWhenBehind` | two scans with nothing changed → `Calls` has one `GetRevisions:{storyId}` |
+| `ChangedStory_RefetchesRevisions` | story rev bumped and a second developer added → second scan refetches; attribution has two shares |
+| `UnreadableLinkTarget_DoesNotFailScan` | bug related to id 9999 that the fake does not have → run `Succeeded`; bug `NeedsReview` |
+| `ParentChain_IsStored` | bug → feature → epic → all three stored |
+| `AuthFailure_IsRecorded_AndWatermarkKept` | `FailWith = new AdoAuthenticationException()` → run `AuthFailed`; watermark unchanged |
+| `Failure_MidScan_KeepsWatermark` | fake throws on `GetRevisions` → run `Failed` with `Error` set; watermark unchanged |
+| `Backfill_OneMonthPerCall_ThenDone` | schedule 2026-01-10 until 2026-03-15; three calls process January, February, March bugs; fourth call returns null |
+| `Backfill_ResumesAfterRestart` | one call, then a new `Scanner` over the same store → next call processes February |
+| `Recompute_AppliesSettingsChange` | exclude the bug's feature in settings, `RecomputeAsync` → attribution `OutOfScope` |
+
+- [ ] **Step 2:** Run the Verify command → fails.
+- [ ] **Step 3:** Implement `Scanner`.
+- [ ] **Step 4:** Run the Verify command → pass.
+- [ ] **Step 5:** Commit: `feat(app): scanner pipeline and backfill`.
+
+---
+
+### Task 9: Application host, scan scheduling and tray
+
+**Goal:** The executable: web host bound to loopback with the request guard, PAT storage, single instance, scheduled scans, tray icon, demo mode, and the status and scan endpoints (§5, §7.3).
+
+**Files:**
+- Create: `src/BugTracker.App/AppOptions.cs`, `AppPaths.cs`, `AppHost.cs`; modify `Program.cs`
+- Create: `src/BugTracker.App/Security/LocalRequestGuard.cs`, `ICredentialStore.cs`, `WindowsCredentialStore.cs`, `InMemoryCredentialStore.cs`
+- Create: `src/BugTracker.App/Scanning/AdoClientFactory.cs`, `ScanCoordinator.cs`
+- Create: `src/BugTracker.App/Tray/TrayApplicationContext.cs`, `TrayIcons.cs`, `StartupRegistration.cs`
+- Create: `src/BugTracker.App/Api/StatusEndpoints.cs`, `Api/Dtos.cs`
+- Create: `tests/BugTracker.App.Tests/TestApp.cs`
+- Test: `tests/BugTracker.App.Tests/LocalRequestGuardTests.cs`, `StatusEndpointsTests.cs`, `ScanCoordinatorTests.cs`
+
+**Acceptance Criteria:**
+- [ ] The server listens on `http://127.0.0.1:{Port}` only and serves `wwwroot` with a fallback to `index.html` for non-API paths
+- [ ] The request guard enforces the Host and `X-BugTracker` rules from Global Constraints
+- [ ] `POST /api/scan` starts a scan and returns 202, or 409 when a scan or backfill step is running
+- [ ] `GET /api/status` reports configured, PAT presence, scanning, last scan, backfill progress, unmapped states and demo mode
+- [ ] The coordinator runs a regular scan at start and every `ScanIntervalMinutes`, and one backfill month at a time between them unless cancelled
+- [ ] `--demo` runs against `DemoDataset` with an in-memory PAT store, a temp data directory, and settings pre-filled so the dashboard has data; `--demo-fresh` is the same without the pre-filled settings, so the setup wizard runs against the fake
+- [ ] A second launch opens the dashboard and exits
+
+**Verify:** `dotnet test tests/BugTracker.App.Tests` → all pass. Then `dotnet run --project src/BugTracker.App -- --demo`; `curl http://127.0.0.1:5088/api/status` → JSON with `"demo":true` and `"configured":true`.
+
+**Interfaces:**
+
+```csharp
+public sealed class AppOptions {
+    public string DataDirectory { get; init; } = AppPaths.DefaultDataDirectory;   // %LOCALAPPDATA%\AzureDevOpsBugHistoryTracker
+    public bool Demo { get; init; }
+    public bool DemoPrefill { get; init; } = true;                  // false for --demo-fresh
+    public bool RunScheduler { get; init; } = true;
+    public ICredentialStore? CredentialStore { get; init; }         // test override
+    public IAdoClientFactory? AdoClientFactory { get; init; }       // test override
+    public TimeProvider? TimeProvider { get; init; }                // test override
+    public Action<WebApplicationBuilder>? Configure { get; init; }  // tests call UseTestServer here
+}
+public static class AppHost { public static WebApplication Build(AppOptions options); }
+
+public interface ICredentialStore { string? ReadPat(); void WritePat(string pat); void DeletePat(); }
+
+public sealed class ScanCoordinator : BackgroundService {
+    public bool IsScanning { get; }
+    public bool TryRequestScan();            // false when busy
+    public Task RunOnceAsync(CancellationToken ct);   // one regular scan plus pending backfill months; used by tests
+    public event Action<ScanRun>? ScanFinished;
+}
+
+// Api/Dtos.cs
+public sealed record BackfillDto(bool Pending, DateOnly? NextMonth, DateOnly? Until, bool Cancelled);
+public sealed record UnmappedStateDto(string Type, string State);
+public sealed record StatusDto(bool Configured, bool HasPat, bool Scanning, ScanRun? LastScan,
+    BackfillDto Backfill, IReadOnlyList<UnmappedStateDto> UnmappedStates, bool Demo);
+```
+
+- **Endpoints:** `GET /api/status`, `POST /api/scan`, `GET /api/scans` (latest 50 `ScanRun`), `POST /api/backfill/cancel`, `POST /api/backfill/resume`.
+- **Configured** means: `ProjectUrl` is set, a PAT is stored, and `States` is not empty.
+- **Unmapped states:** distinct (type, state) pairs among stored bug-type and story-type items for which `StateMap.Categorize` returns null.
+- **JSON:** camelCase, enums as strings, `DateOnly` as `yyyy-MM-dd`.
+- **Coordinator:** one `SemaphoreSlim(1)` guards every scan and backfill step. It does nothing while the app is not configured. Scan failures never stop the loop.
+- **`Program.Main`** is `[STAThread]`. It takes a named mutex (`Local\AzureDevOpsBugHistoryTracker`); if already held, it opens `http://127.0.0.1:{Port}/` in the default browser and exits. Otherwise it builds and starts the host, runs `Application.Run(new TrayApplicationContext(...))`, then stops the host.
+- **Tray:** menu items Open dashboard, Scan now, a disabled line with the last scan's local time and result, Exit. Icons are drawn at runtime by `TrayIcons` (no binary assets): one normal, one for a failed last scan. A scan ending `AuthFailed` shows the text "PAT invalid or expired".
+- **`StartupRegistration.Apply(bool enabled)`** adds or removes the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `AzureDevOpsBugHistoryTracker`.
+- **`TestApp`** builds the host with a temp data directory, `InMemoryCredentialStore`, a `FakeAdoClient` factory, `RunScheduler = false` and `UseTestServer`, and exposes an `HttpClient` that sends `X-BugTracker: 1`.
+
+**Steps:**
+
+- [ ] **Step 1: Write `TestApp` and the failing tests.**
+
+| Test | Expect |
+|---|---|
+| `Guard_RejectsForeignHost` | `Host: evil.example` → 403 |
+| `Guard_AllowsLocalhostAndLoopback` | `Host: localhost` and `Host: 127.0.0.1:5088` → not 403 |
+| `Guard_RejectsPostWithoutHeader` | `POST /api/scan` without `X-BugTracker` → 403 |
+| `Guard_AllowsGetWithoutHeader` | `GET /api/status` without the header → 200 |
+| `Status_NotConfiguredOnFreshStore` | `configured == false`, `hasPat == false`, `lastScan == null` |
+| `Status_ListsUnmappedStates` | stored bug in state `Brand New State` not in the map → `unmappedStates` contains it |
+| `Scan_Returns202_ThenStatusShowsLastScan` | configured app; `POST /api/scan`, wait for `ScanFinished` → `lastScan.result == "Succeeded"` |
+| `Scan_Returns409_WhenBusy` | fake client blocks inside a call; second `POST /api/scan` → 409; after release exactly one `ScanRun` exists |
+| `Coordinator_SkipsWhenNotConfigured` | `RunOnceAsync` on a fresh store → no `ScanRun` |
+| `Coordinator_RunsBackfillMonthsUntilDone` | backfill scheduled over three months; `RunOnceAsync` → one regular run and three backfill runs |
+| `Coordinator_StopsBackfillWhenCancelled` | `POST /api/backfill/cancel` then `RunOnceAsync` → no backfill run; after `resume` they run |
+| `Coordinator_SurvivesFailedScan` | fake throws, then succeeds → second `RunOnceAsync` records `Succeeded` |
+
+- [ ] **Step 2:** Run `dotnet test tests/BugTracker.App.Tests` → fails.
+- [ ] **Step 3:** Implement the host, guard, credential stores, factory, coordinator, endpoints, tray and `Program.Main`.
+- [ ] **Step 4:** Run the tests → pass. Run the demo check in Verify.
+- [ ] **Step 5:** Commit: `feat(app): host, request guard, scan scheduling, tray and demo mode`.
+
+---
+
+### Task 10: Settings, connection and people API
+
+**Goal:** Endpoints behind first-run setup and the settings page (§9.1, §9.4, §9.5).
+
+**Files:**
+- Create: `src/BugTracker.App/Api/SettingsEndpoints.cs`, `src/BugTracker.App/Api/PeopleEndpoints.cs`; modify `Api/Dtos.cs`, `AppHost.cs`
+- Test: `tests/BugTracker.App.Tests/SettingsEndpointsTests.cs`, `PeopleEndpointsTests.cs`
+
+**Acceptance Criteria:**
+- [ ] The PAT can be written through the API and is never present in any response
+- [ ] Saving settings re-runs attribution
+- [ ] Moving `TrackingStartDate` earlier schedules a backfill from the new date to the old one; the first save with a past date schedules one from that date to today
+- [ ] The first save that makes the app configured sets the scan watermark to today
+- [ ] The connection test reports success, authentication failure, and other failures distinctly
+- [ ] The people list marks who has held an item in an In development state
+
+**Verify:** `dotnet test tests/BugTracker.App.Tests --filter "FullyQualifiedName~SettingsEndpoints|FullyQualifiedName~PeopleEndpoints"` → all pass.
+
+**Interfaces:**
+
+| Endpoint | Body / result |
+|---|---|
+| `GET /api/settings` | `{ settings: TrackerSettings, hasPat: bool }` |
+| `PUT /api/settings` | body `{ settings: TrackerSettings, pat?: string }`; 200 with the same shape as GET; 400 with `{ error }` when `ProjectUrl` is not an absolute http(s) URL, `ScanIntervalMinutes < 5`, or `Port` is outside 1024 to 65535 |
+| `POST /api/connection/test` | body `{ projectUrl: string, pat?: string }` (stored PAT when omitted); result `{ ok: bool, kind: "Ok"\|"Auth"\|"Other", error?: string }` |
+| `GET /api/ado/states` | `[{ type: string, states: string[] }]` for each configured bug and story type, read live |
+| `GET /api/people` | `[{ key, displayName, isDeveloper, isActive, isMe, seenInDevelopment }]`, those seen in development first, then by name |
+| `PUT /api/people/{key}` | body `{ isDeveloper, isActive, isMe }`; 404 for an unknown key; re-runs attribution |
+
+The connection test calls `GetIterationsAsync` with a client built from the given values. `StartWithWindows` changes call `StartupRegistration.Apply`, skipped in demo mode and when a test credential store is in use.
+
+**Steps:**
+
+- [ ] **Step 1: Write the failing tests.**
+
+| Test | Expect |
+|---|---|
+| `Put_StoresPat_AndNeverReturnsIt` | PUT with `pat: "secret-token"` → response and a following GET do not contain `secret-token`; `hasPat == true`; the credential store holds it |
+| `Put_WithoutPat_KeepsStoredPat` | second PUT without `pat` → credential store unchanged |
+| `Put_RejectsBadUrl` | `projectUrl: "not a url"` → 400 |
+| `Put_RejectsTinyInterval` | `scanIntervalMinutes: 1` → 400 |
+| `Put_ReRunsAttribution` | scanned data with one attributed bug; PUT adding its feature to `excludedAncestorIds` → that bug's attribution is `OutOfScope` |
+| `Put_EarlierStartDate_SchedulesBackfill` | start 2026-06-01 → PUT 2026-01-01 → status backfill `pending`, `nextMonth` 2026-01-01, `until` 2026-06-01 |
+| `FirstPut_WithPastDate_SchedulesBackfillToToday` | fresh store, today 2026-12-01, start 2026-01-01 → backfill until 2026-12-01 |
+| `FirstPut_SetsWatermarkToToday` | fresh store, today 2026-12-01; PUT a complete configuration → scan state watermark is 2026-12-01; a later PUT does not move it |
+| `Test_ReportsOk` | fake client works → `{ ok: true, kind: "Ok" }` |
+| `Test_ReportsAuth` | fake throws `AdoAuthenticationException` → `{ ok: false, kind: "Auth" }` |
+| `Test_ReportsOther_WithoutPat` | fake throws `AdoRequestException` → `kind: "Other"`; `error` lacks the PAT |
+| `States_ReadsEachConfiguredType` | fake states for `Bug` and `User Story` → both returned |
+| `People_FlagsSeenInDevelopment` | dev-a held a story in `Coding`; ba-a only in `New` → flags true / false; dev-a listed first |
+| `PutPerson_UpdatesFlags_AndReRuns` | tick dev-a as developer → a bug previously `NoDeveloperFound` becomes `Attributed` |
+| `PutPerson_UnknownKey_404` | 404 |
+
+- [ ] **Step 2:** Run the Verify command → fails.
+- [ ] **Step 3:** Implement the endpoints.
+- [ ] **Step 4:** Run the Verify command → pass.
+- [ ] **Step 5:** Commit: `feat(app): settings, connection test and people endpoints`.
+
+---
+
+### Task 11: Review API
+
+**Goal:** Candidate listing, review decisions with snapshots, and the export (§6.7, §9.3).
+
+**Files:**
+- Create: `src/BugTracker.Core/Attribution/ReviewCandidates.cs`, `src/BugTracker.App/Api/ReviewEndpoints.cs`; modify `Api/Dtos.cs`, `AppHost.cs`
+- Test: `tests/BugTracker.Core.Tests/ReviewCandidatesTests.cs`, `tests/BugTracker.App.Tests/ReviewEndpointsTests.cs`
+
+**Acceptance Criteria:**
+- [ ] Candidates are listed in the order: related stories, related bugs, sibling stories (most recently finished first)
+- [ ] Sibling stories and looked-up items are fetched from ADO on demand when not stored
+- [ ] A decision is stored with a snapshot of the candidates shown, then attribution is re-run
+- [ ] `Attribute` is rejected when a chosen item has no developer and none is supplied
+- [ ] The queue can be filtered by status, reason, found sprint, and "only where I am a candidate"
+
+**Verify:** `dotnet test --filter "FullyQualifiedName~Review"` → all pass.
+
+**Interfaces:**
+
+```csharp
+// Core
+public sealed record CandidateFact(int ItemId, string Type, string Title, string State, string Source,
+    bool SameParentAsBug, bool CreatedBeforeBug, int? DaysFromDevFinishToBug,
+    IReadOnlyList<string> DeveloperKeys, int? SprintIterationId);
+public static class ReviewCandidates {
+    public const string RelatedStory = "RelatedStory", RelatedBug = "RelatedBug", SiblingStory = "SiblingStory", Lookup = "Lookup";
+    public static IReadOnlyList<CandidateFact> For(WorkItem bug, Snapshot s, TrackerSettings settings);
+    public static CandidateFact Describe(WorkItem bug, WorkItem item, string source, Snapshot s, TrackerSettings settings);
+}
+```
+
+- **Related stories / bugs:** `Related` targets present in the snapshot whose type is a story type / bug type. No rule filtering; the facts show why a rule would drop them.
+- **Sibling stories:** story-type items whose `ParentId` equals the bug's `ParentId`, not already listed, whose `DevFinishedUtc` is before the bug's `CreatedUtc`; ordered by `DevFinishedUtc` descending.
+- **`DaysFromDevFinishToBug`:** whole days from `DevFinishedUtc` to the bug's `CreatedUtc`; null without a `DevFinishedUtc`.
+
+| Endpoint | Body / result |
+|---|---|
+| `GET /api/review?status=&reason=&foundSprintId=&mine=&skip=&take=` | `{ total, items: ReviewRow[] }`; `status` defaults to `NeedsReview`, `take` to 50 (max 200); ordered by bug created date, newest first |
+| `GET /api/review/{bugId}?siblings=` | `{ bug: ReviewRow, candidates: CandidateDto[], decision: ReviewDecisionDto \| null }`; 404 for an unknown or non-bug id |
+| `POST /api/review/{bugId}/lookup` | body `{ workItemId }`; `CandidateDto` with source `Lookup`; 404 when ADO does not return the item |
+| `PUT /api/review/{bugId}` | body `{ outcome, choices: [{ itemId, developerKey? }] }`; result `ReviewRow`; 400 when `Attribute` has no choices, or a choice resolves no developer and gives none |
+| `GET /api/review/export` | `[{ bugId, decidedUtc, outcome, choices, candidates: CandidateFact[] }]` |
+
+```csharp
+public sealed record ShareDto(int CauseItemId, string CauseTitle, string DeveloperKey, string DeveloperName, string? SprintName, double Weight);
+public sealed record ReviewRow(int BugId, string Title, string State, DateTime CreatedUtc, int? ParentId, string? ParentTitle,
+    string Status, string? Reason, string? Method, string? Rule, bool Deferred, string? FoundSprintName,
+    IReadOnlyList<ShareDto> Shares, string Url);
+public sealed record CandidateDto(CandidateFact Fact, IReadOnlyList<string> DeveloperNames, string? SprintName);
+public sealed record ReviewDecisionDto(string Outcome, IReadOnlyList<ReviewChoice> Choices, DateTime DecidedUtc);
+```
+
+- **`Reason`** is the `ReviewReason` or `OutOfScopeReason` name, whichever applies.
+- **`Url`** is `{ProjectUrl}/_workitems/edit/{bugId}`.
+- **`mine=true`** keeps bugs where the person marked `IsMe` is among any candidate's `DeveloperKeys` (related stories and related bugs only).
+- **`siblings=true`** first finds the children of the bug's parent that are not stored, by loading the parent through `Scanner.EnsureLoadedAsync`, then loading its `Child` targets.
+- **The snapshot** stored with a decision is the JSON of the `CandidateFact` list for that bug at that moment, including any looked-up items among the choices.
+
+**Steps:**
+
+- [ ] **Step 1: Write the failing tests.**
+
+| Test | Expect |
+|---|---|
+| `For_OrdersRelatedStoriesThenBugsThenSiblings` | bug related to story 100 and bug 501, with siblings 101 (finished 5 days before) and 102 (finished 20 days before) → item ids `[100, 501, 101, 102]` |
+| `For_ExcludesSiblingsFinishedAfterTheBug` | sibling finished after the bug was created → absent |
+| `Describe_ReportsFacts` | story under the same parent, created before, dev finished 9 days before, developed by dev-b in sprint 2 → `SameParentAsBug`, `CreatedBeforeBug`, `DaysFromDevFinishToBug == 9`, `DeveloperKeys == ["dev-b"]`, `SprintIterationId == 2` |
+| `List_DefaultsToNeedsReview_NewestFirst` | three bugs needing review, one attributed → `total == 3`; newest first |
+| `List_FiltersByReasonAndFoundSprint` | `reason=SeveralCandidates&foundSprintId=3` → only the matching bug |
+| `List_Mine_KeepsBugsWhereIAmACandidate` | `IsMe` = dev-a; two bugs with several candidates, one involving dev-a → that one only |
+| `Get_ReturnsCandidatesAndUrl` | `url` ends with `/_workitems/edit/500`; candidates match `ReviewCandidates.For` |
+| `Get_WithSiblings_FetchesThemOnDemand` | siblings exist in the fake but are not stored → returned with source `SiblingStory`; now stored |
+| `Lookup_FetchesAndDescribes` | id present only in the fake → `CandidateDto` with source `Lookup` |
+| `Lookup_UnknownId_404` | 404 |
+| `Put_Attribute_StoresDecisionAndSnapshot_AndReRuns` | choose story 101 → row `Status == "Attributed"`, `Method == "Review"`; export has one entry whose `candidates` include 101 |
+| `Put_Attribute_NeedsDeveloperWhenItemHasNone` | choose an item with no developer and no `developerKey` → 400; with `developerKey: "dev-b"` → 200 and a dev-b share |
+| `Put_Attribute_WithNoChoices_400` | 400 |
+| `Put_NoDeveloperCause_And_Defer` | statuses `NoDeveloperCause`; and `NeedsReview` with `deferred == true` |
+| `Put_CanChangeAnAutomaticAttribution` | a rule-attributed bug, review picks another story → shares follow the review |
+
+- [ ] **Step 2:** Run the Verify command → fails.
+- [ ] **Step 3:** Implement `ReviewCandidates` and the endpoints.
+- [ ] **Step 4:** Run the Verify command → pass.
+- [ ] **Step 5:** Commit: `feat: review candidates, decisions and export`.
+
+---
+
+### Task 12: Metrics, sprints and notes API
+
+**Goal:** Expose the metrics calculation and timeline notes (§8.1, §8.3).
+
+**Files:**
+- Create: `src/BugTracker.App/Api/MetricsEndpoints.cs`, `src/BugTracker.App/Api/NotesEndpoints.cs`; modify `AppHost.cs`
+- Test: `tests/BugTracker.App.Tests/MetricsEndpointsTests.cs`, `NotesEndpointsTests.cs`
+
+**Acceptance Criteria:**
+- [ ] `GET /api/metrics` returns `MetricsResult` for the query parameters, using today's date from the host's `TimeProvider`
+- [ ] Notes can be listed, added and deleted
+- [ ] An app with no data returns empty lists, not an error
+
+**Verify:** `dotnet test tests/BugTracker.App.Tests --filter "FullyQualifiedName~MetricsEndpoints|FullyQualifiedName~NotesEndpoints"` → all pass.
+
+**Interfaces:**
+
+| Endpoint | Body / result |
+|---|---|
+| `GET /api/metrics?fromSprintId=&toSprintId=&developers=a,b&reviewedOnly=&includeInactive=` | `MetricsResult` (Task 5) |
+| `GET /api/sprints` | `Sprint[]` from the calendar, in order |
+| `GET /api/notes` | `Note[]`, by date |
+| `POST /api/notes` | body `{ date: "yyyy-MM-dd", text }`; 201 with the `Note`; 400 when `text` is blank or over 200 characters |
+| `DELETE /api/notes/{id}` | 204; 404 for an unknown id |
+
+**Steps:**
+
+- [ ] **Step 1: Write the failing tests.**
+
+| Test | Expect |
+|---|---|
+| `Metrics_EmptyApp_ReturnsEmptyLists` | 200; `sprints`, `series`, `comparison`, `coverage` all empty |
+| `Metrics_ReflectsScannedData` | scan the Task 8 single-story fixture → `series` has dev-a with `bugs == 1` in the story's sprint; `coverage` has one row with `attributed == 1` |
+| `Metrics_ParsesDeveloperList` | `developers=dev-a` with two developers → one series |
+| `Metrics_ReviewedOnly` | rule-attributed bug only, `reviewedOnly=true` → dev-a's bugs are 0 |
+| `Sprints_ReturnsCalendarInOrder` | names ascending by start |
+| `Notes_AddListDelete` | add `2026-03-01 "switched model"` → listed; delete → gone |
+| `Notes_RejectsBlankText` | 400 |
+
+- [ ] **Step 2:** Run the Verify command → fails.
+- [ ] **Step 3:** Implement the endpoints.
+- [ ] **Step 4:** Run the Verify command → pass.
+- [ ] **Step 5:** Commit: `feat(app): metrics, sprints and notes endpoints`.
+
+---
+
+### Task 13: Web shell, setup and settings pages
+
+**Goal:** The React app's frame, API client, forced first-run setup and the settings page (§9.1, §9.4, §9.5).
+
+**Files:**
+- Create: `web/src/api/client.ts`, `web/src/api/types.ts`, `web/src/App.tsx`, `web/src/main.tsx`
+- Create: `web/src/pages/SetupPage.tsx`, `web/src/pages/SettingsPage.tsx`
+- Create: `web/src/components/ConnectionForm.tsx`, `StateMappingEditor.tsx`, `ScopeEditor.tsx`, `DeveloperPicker.tsx`, `ScanStatus.tsx`, `NavBar.tsx`
+- Test: `web/src/api/client.test.ts`, `web/src/pages/SetupPage.test.tsx`
+
+**Acceptance Criteria:**
+- [ ] `types.ts` mirrors every DTO from Tasks 9 to 12, and `client.ts` has one typed function per endpoint
+- [ ] Every non-GET request sends `X-BugTracker: 1`
+- [ ] While `status.configured` is false, every route shows the setup wizard
+- [ ] The wizard's steps are Connection (with the scope text and a test button), Tracking start date, States, Scope, and it ends by starting a scan; Developers is offered once the first scan has finished
+- [ ] The settings page edits everything in §9.4, shows backfill progress with cancel and resume, the scan log, unmapped states as a warning, and a link to the review export
+- [ ] The nav bar shows scan status and a "Scan now" button on every page
+
+**Verify:** `npm --prefix web test` → pass; `npm --prefix web run build` → succeeds. Then run the app with `--demo-fresh`, confirm the wizard appears, complete it, and confirm the dashboard loads.
+
+**Steps:**
+
+- [ ] **Step 1:** Load the `frontend-design:frontend-design` skill.
+- [ ] **Step 2: Write the failing tests.**
+
+| Test | Expect |
+|---|---|
+| `client: GET sends no custom header` | `getStatus()` calls `fetch("/api/status")` without `X-BugTracker` |
+| `client: PUT sends header and JSON` | `saveSettings(...)` uses method `PUT`, header `X-BugTracker: 1`, `Content-Type: application/json` |
+| `client: throws ApiError with server message` | a 400 with `{ error: "bad url" }` rejects with `ApiError` whose `message` is `bad url` and `status` is 400 |
+| `SetupPage: names the PAT scope` | the text `Work Items (Read)` is visible on the connection step |
+| `SetupPage: test button reports auth failure` | mocked `{ ok: false, kind: "Auth" }` → a message containing "PAT" is shown; Next stays disabled |
+| `SetupPage: states step lists states from the API` | mocked `/api/ado/states` → one row per state with a category select |
+| `App: unconfigured status shows the wizard on every route` | `configured: false` at `/metrics` → wizard rendered |
+
+- [ ] **Step 3:** Run `npm --prefix web test` → fails.
+- [ ] **Step 4:** Implement the client, types, router, pages and components. The PAT field is `type="password"` and is cleared after a successful save. The connection step's scope text reads: "Create a personal access token in Azure DevOps with only the Work Items (Read) scope."
+- [ ] **Step 5:** Run the Verify commands.
+- [ ] **Step 6:** Commit: `feat(web): shell, setup wizard and settings`.
+
+---
+
+### Task 14: Review page
+
+**Goal:** The page where the owner settles bugs (§9.3).
+
+**Files:**
+- Create: `web/src/pages/ReviewPage.tsx`, `web/src/components/ReviewFilters.tsx`, `ReviewQueue.tsx`, `BugReviewPanel.tsx`, `CandidateList.tsx`
+- Test: `web/src/pages/ReviewPage.test.tsx`
+
+**Acceptance Criteria:**
+- [ ] Filters for reason, status, found sprint and "only where I am a candidate" drive the list request
+- [ ] Selecting a bug shows its details, an "open in Azure DevOps" link, and its candidates grouped by source with their facts
+- [ ] Sibling stories load only when the reviewer expands that group
+- [ ] A work item id can be entered and looked up, and is then selectable
+- [ ] Attribute, No developer cause and Defer save the decision and move to the next bug in the queue
+- [ ] A chosen candidate with no developer requires picking one from the developer list before Attribute is enabled
+
+**Verify:** `npm --prefix web test` → pass. Then in `--demo` mode, review one bug of each reason and confirm it leaves the queue and appears under status Attributed.
+
+**Steps:**
+
+- [ ] **Step 1:** Load the `frontend-design:frontend-design` skill.
+- [ ] **Step 2: Write the failing tests** (mocked API).
+
+| Test | Expect |
+|---|---|
+| `filters build the query` | choosing reason "Several candidates" and ticking "only mine" requests `/api/review?status=NeedsReview&reason=SeveralCandidates&mine=true` |
+| `candidate rows show their facts` | a candidate with `sameParentAsBug`, `daysFromDevFinishToBug: 9`, developer "Developer B" renders "same Feature", "9 days before", "Developer B" |
+| `siblings load on expand` | no request with `siblings=true` until the group is expanded |
+| `attribute is disabled with nothing selected` | button disabled; enabled after ticking a candidate |
+| `candidate without developer needs one` | ticking it shows a developer select; Attribute stays disabled until one is chosen; the PUT body carries `developerKey` |
+| `saving advances to the next bug` | after a successful PUT the next bug in the list is shown |
+| `lookup adds a selectable candidate` | entering `4321` and submitting adds the returned candidate to the list |
+| `empty queue shows a message` | `total: 0` → "Nothing to review" |
+
+- [ ] **Step 3:** Run `npm --prefix web test` → fails.
+- [ ] **Step 4:** Implement the page and components.
+- [ ] **Step 5:** Run the Verify commands.
+- [ ] **Step 6:** Commit: `feat(web): review page`.
+
+---
+
+### Task 15: Metrics page
+
+**Goal:** The trend, comparison, coverage and notes views (§8.1, §8.3, §8.4).
+
+**Files:**
+- Create: `web/src/pages/MetricsPage.tsx`, `web/src/components/MetricsFilters.tsx`, `TrendChart.tsx`, `ComparisonTable.tsx`, `CoverageTable.tsx`, `NotesPanel.tsx`
+- Test: `web/src/pages/MetricsPage.test.tsx`
+
+**Acceptance Criteria:**
+- [ ] Filters: sprint range, developers, "reviewed only", "include inactive", and a rolling-average toggle
+- [ ] The trend shows one line per developer and a team median line, with the user's own line visually distinct
+- [ ] Provisional sprints are shaded and labelled "bugs still arriving"
+- [ ] Notes appear as markers on the trend and can be added and deleted from a panel
+- [ ] The comparison table shows bugs, "caused before tracking began", and a team median row
+- [ ] The coverage table has a caption stating it is counted by the sprint a bug was found in, while the trend uses the sprint that caused it
+- [ ] With no data, each view shows an empty state instead of an empty chart
+
+**Verify:** `npm --prefix web test` → pass. Then in `--demo` mode confirm the trend, shading, a note marker, the comparison and coverage render, and that toggling "reviewed only" changes the numbers.
+
+**Steps:**
+
+- [ ] **Step 1:** Load the `dataviz` skill, then the `frontend-design:frontend-design` skill.
+- [ ] **Step 2: Write the failing tests** (mocked API; chart internals are not asserted, the data passed to them is).
+
+| Test | Expect |
+|---|---|
+| `filters build the query` | ticking "reviewed only" and choosing two developers requests `/api/metrics?...developers=dev-a,dev-b&reviewedOnly=true` |
+| `rolling toggle switches the series values` | with the toggle on, the trend receives `rolling3` values; off, `bugs` |
+| `comparison shows the median row` | a row labelled "Team median" with `medianBugs` |
+| `comparison shows before-tracking only when non-zero` | the column is hidden when every value is 0 |
+| `coverage caption explains the anchor` | caption contains "found" and "caused" |
+| `provisional sprints are labelled` | the text "bugs still arriving" is present when any sprint is provisional |
+| `notes can be added` | submitting date and text POSTs `/api/notes` and the note appears |
+| `empty result shows empty states` | empty `MetricsResult` → "No sprints to show yet" |
+
+- [ ] **Step 3:** Run `npm --prefix web test` → fails.
+- [ ] **Step 4:** Implement the page and components with Recharts.
+- [ ] **Step 5:** Run the Verify commands.
+- [ ] **Step 6:** Commit: `feat(web): metrics page`.
+
+---
+
+### Task 16: README, first-real-run checklist and full demo pass
+
+**Goal:** Documentation for building and running, the checklist for the first run against real Azure DevOps, and one pass through the whole app in demo mode.
+
+**Files:**
+- Create: `README.md`, `docs/first-real-run.md`
+- Modify: `src/BugTracker.App/BugTracker.App.csproj` (publish builds `web/` first)
+
+**Acceptance Criteria:**
+- [ ] `README.md` covers what the app does, prerequisites (.NET 10 SDK, Node), build, run, demo mode, where data and the PAT are stored, and that it is read-only against Azure DevOps
+- [ ] `docs/first-real-run.md` lists each §13 item with how to check it in the running app and what to change if it fails
+- [ ] `dotnet publish src/BugTracker.App -c Release` produces an executable that serves the built web app
+- [ ] Neither document contains a real organisation, project, person or state name
+- [ ] In demo mode every page works end to end with no console or server errors
+
+**Verify:** `dotnet build && dotnet test && npm --prefix web test && dotnet publish src/BugTracker.App -c Release` → all succeed. Run the published exe with `--demo`; walk Metrics, Review (settle one bug), Settings (change a setting, see attribution change), and "Scan now".
+
+**Steps:**
+
+- [ ] **Step 1:** Add an MSBuild target to the App project that runs `npm ci` and `npm run build` in `web/` before `Publish`.
+- [ ] **Step 2:** Write `README.md`.
+- [ ] **Step 3:** Write `docs/first-real-run.md`, one section per §13 item: adding a link changes the bug's changed date; day-precision queries with a one-day overlap; sprint dates at any depth; states per type; revision history over 200 entries; assignee has a stable key; moved or retyped items; sprints under the root form one sequence; revisions carry an iteration id that survives a sprint being moved.
+- [ ] **Step 4:** Run the Verify commands and the demo walk. Fix anything found, with a test where the fix is in tested code.
+- [ ] **Step 5:** Commit: `docs: README and first-real-run checklist`.
+
+---
+
+## After this plan
+
+- The owner clones the repository on the work laptop, builds, and works through `docs/first-real-run.md` against the real project.
+- Milestone 2 (points and per-10-points views, §8.2) is planned separately.
