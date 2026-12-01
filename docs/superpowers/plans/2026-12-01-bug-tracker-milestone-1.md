@@ -76,7 +76,7 @@ src/BugTracker.Core/                  no dependencies; pure
   Model/        WorkItem.cs  Revision.cs  Person.cs  Iteration.cs  Attribution.cs  ReviewDecision.cs  Note.cs  ScanRun.cs
   Settings/     TrackerSettings.cs  StateMap.cs
   Sprints/      SprintCalendar.cs
-  Attribution/  Snapshot.cs  DeveloperResolver.cs  DevelopmentSprintResolver.cs  ScopeRules.cs
+  Engine/       Snapshot.cs  DeveloperResolver.cs  DevelopmentSprintResolver.cs  ScopeRules.cs
                 CandidateRules.cs  AttributionEngine.cs  ReviewCandidates.cs
   Metrics/      MetricsModels.cs  MetricsCalculator.cs
 src/BugTracker.Data/                  EF Core SQLite; references Core
@@ -267,7 +267,7 @@ Iteration paths use the work item form, `Demo\2026-03`, with no leading backslas
 **Goal:** Work out who developed an item and which sprint its development belongs to (§6.3, §6.4).
 
 **Files:**
-- Create: `src/BugTracker.Core/Attribution/DeveloperResolver.cs`, `src/BugTracker.Core/Attribution/DevelopmentSprintResolver.cs`
+- Create: `src/BugTracker.Core/Engine/DeveloperResolver.cs`, `src/BugTracker.Core/Engine/DevelopmentSprintResolver.cs`
 - Test: `tests/BugTracker.Core.Tests/DeveloperResolverTests.cs`, `tests/BugTracker.Core.Tests/DevelopmentSprintResolverTests.cs`
 
 **Acceptance Criteria:**
@@ -327,7 +327,7 @@ Revisions are processed in `Rev` order. The exit revision is the first revision 
 **Goal:** Turn a `Snapshot` and settings into one `Attribution` per bug, honouring scope rules, automatic rules and review decisions (§6.2, §6.3, §6.5 to §6.7, §6.9).
 
 **Files:**
-- Create: `src/BugTracker.Core/Attribution/Snapshot.cs`, `ScopeRules.cs`, `CandidateRules.cs`, `AttributionEngine.cs` (same folder)
+- Create: `src/BugTracker.Core/Engine/Snapshot.cs`, `ScopeRules.cs`, `CandidateRules.cs`, `AttributionEngine.cs` (same folder)
 - Create: `tests/BugTracker.Core.Tests/SnapshotBuilder.cs`
 - Test: `tests/BugTracker.Core.Tests/ScopeRulesTests.cs`, `CandidateRulesTests.cs`, `AttributionEngineTests.cs`
 
@@ -1061,7 +1061,7 @@ The connection test calls `GetIterationsAsync` with a client built from the give
 **Goal:** Candidate listing, review decisions with snapshots, the blind spot-check of automatic attributions, and the export (§6.7, §6.8, §9.3).
 
 **Files:**
-- Create: `src/BugTracker.Core/Attribution/ReviewCandidates.cs`, `src/BugTracker.App/Api/ReviewEndpoints.cs`; modify `Api/Dtos.cs`, `AppHost.cs`
+- Create: `src/BugTracker.Core/Engine/ReviewCandidates.cs`, `src/BugTracker.App/Api/ReviewEndpoints.cs`; modify `Api/Dtos.cs`, `AppHost.cs`
 - Test: `tests/BugTracker.Core.Tests/ReviewCandidatesTests.cs`, `tests/BugTracker.App.Tests/ReviewEndpointsTests.cs`
 
 **Acceptance Criteria:**
