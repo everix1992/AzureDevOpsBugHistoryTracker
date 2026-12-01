@@ -24,6 +24,8 @@
 - **The web server binds to `127.0.0.1` only.** Every request's `Host` hostname must be `127.0.0.1` or `localhost`. Every non-GET request must carry the header `X-BugTracker: 1`. Violations get HTTP 403.
 - **C#:** `Nullable` enabled, `TreatWarningsAsErrors` true, file-scoped namespaces, namespace = project name + folder.
 - **Tests first.** Each task's tests are written and seen failing before the code.
+- **Comparing records in tests:** records that hold arrays, lists or dictionaries (`TrackerSettings`, `Attribution`, `ReviewDecision`, `MetricsResult`) are compared with `Assert.Equivalent`, never `Assert.Equal`. Do not reshape a type to make an equality assertion pass.
+- **Writes are serialised with scans.** Anything that writes to the store or re-runs attribution outside a scan (settings, people, reviews, on-demand loads) goes through `ScanCoordinator.RunExclusiveAsync` (Task 9) and waits for a running scan instead of failing.
 - **Commits:** one per task at least, on the current branch, never pushed. End each message with:
   ```
   Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
@@ -686,6 +688,7 @@ Requests (`{project}` is the project URL without a trailing slash or anything fr
 - [ ] A regular scan runs the seven steps of §7.1 and stores attributions
 - [ ] The first regular scan also picks up bugs that are still open, however old
 - [ ] A link added to an already-scanned bug changes its attribution on the next scan
+- [ ] Related items and revisions are fetched for in-scope bugs only, so the scan never walks further along the Related graph than one hop from an in-scope bug
 - [ ] Revisions are fetched only when the stored revision number is behind
 - [ ] The watermark moves only when the scan succeeds; an authentication failure is recorded as `AuthFailed`
 - [ ] Backfill handles one calendar month per call and remembers where it is
@@ -711,12 +714,11 @@ Pipeline, shared by both scan kinds once the ids are found:
 
 1. Replace stored iterations from `GetIterationsAsync`.
 2. Find ids.
-   - Regular: `FindChangedSinceAsync(BugTypes + StoryTypes, since)`, where `since` is the watermark minus one day, or today when there is no watermark (Task 10 sets the watermark to the setup day when the app is first configured). While no regular scan has succeeded yet, also add `FindWhereStateNotInAsync(BugTypes, states mapped Closed or Ignored)`.
+   - Regular, two queries, because a query returns bare ids: `FindChangedSinceAsync(BugTypes, since)`, keeping every id; and `FindChangedSinceAsync(StoryTypes, since)`, keeping only ids already stored. `since` is the watermark minus one day, or today when there is no watermark (Task 10 sets the watermark to the setup day when the app is first configured). While no regular scan has succeeded yet, also add `FindWhereStateNotInAsync(BugTypes, states mapped Closed or Ignored)`.
    - Backfill: `FindCreatedBetweenAsync(BugTypes, monthStart, nextMonthStart)`.
-   - Of the ids found, keep every bug-type item, and other items only if their id is already stored.
 3. Fetch and upsert those items with their links.
-4. For every stored bug-type item, collect its `Related` targets and its chain of parents (up to 20 levels). Fetch and upsert any that are not stored. Ids the client does not return are skipped.
-5. For every `Related` target of a bug whose type is a story type or a bug type, fetch revisions when `GetStoredRevsAsync` is below the item's `Rev`. Upsert the people found.
+4. For every stored bug-type item, fetch and upsert any missing item in its chain of parents (up to 20 levels). Then load a snapshot and evaluate `ScopeRules` for every stored bug. For the **in-scope bugs only**, fetch and upsert any `Related` target that is not stored. Ids the client does not return are skipped. A related bug stored this way is not expanded further unless it is itself in scope.
+5. For every `Related` target of an in-scope bug whose type is a story type or a bug type, fetch revisions when `GetStoredRevsAsync` is below the item's `Rev`. Upsert the people found.
 6. `RecomputeAsync`.
 7. Add a `ScanRun`. On success a regular scan sets the watermark to the scan's start date (UTC); a backfill advances `BackfillNextMonth` by one month and clears it once it passes `BackfillUntil`.
 
@@ -731,7 +733,8 @@ Any exception ends the scan with `Failed` (`AuthFailed` for `AdoAuthenticationEx
 | `FirstScan_StoresBugStoryAndAttribution` | fake has feature, story (dev-a) and related bug created today → one `Attributed` attribution for dev-a; run `Succeeded`; watermark = today |
 | `FirstScan_PicksUpOldOpenBugs` | bug created a year ago, state `Coding`, unchanged since → stored and not `OutOfScope` |
 | `FirstScan_SkipsOldClosedBugs` | bug created and closed a year ago → not stored |
-| `UnknownStories_AreNotStored` | a changed story no bug relates to → not stored |
+| `UnknownStories_AreNotStored` | a changed story no bug relates to → not stored, and `Calls` shows it was never fetched |
+| `OutOfScopeRelatedBug_IsNotExpanded` | in-scope bug 500 is related to bug 400 (created and closed before the start date), which is related to story 300 → 400 is stored and `OutOfScope`; 300 is not stored; `Calls` has no `GetRevisions:300`; a second scan changes nothing |
 | `LateLink_IsPickedUpOnNextScan` | scan; then add a Related link to the bug in the fake and bump its changed date and rev; scan → attribution goes from `NeedsReview` to `Attributed` |
 | `Revisions_FetchedOnlyWhenBehind` | two scans with nothing changed → `Calls` has one `GetRevisions:{storyId}` |
 | `ChangedStory_RefetchesRevisions` | story rev bumped and a second developer added → second scan refetches; attribution has two shares |
@@ -771,6 +774,9 @@ Any exception ends the scan with `Failed` (`AuthFailed` for `AdoAuthenticationEx
 - [ ] The coordinator runs a regular scan at start and every `ScanIntervalMinutes`, and one backfill month at a time between them unless cancelled
 - [ ] `--demo` runs against `DemoDataset` with an in-memory PAT store, a temp data directory, and settings pre-filled so the dashboard has data; `--demo-fresh` is the same without the pre-filled settings, so the setup wizard runs against the fake
 - [ ] A second launch opens the dashboard and exits
+- [ ] `ScanCoordinator.RunExclusiveAsync` lets other writers wait on the same gate as scans
+- [ ] `WindowsCredentialStore` round-trips a secret, and `AdoClientFactory` throws `AdoAuthenticationException` when no PAT is stored
+- [ ] The environment variable `BUGTRACKER_DATA_DIR` overrides the data directory
 
 **Verify:** `dotnet test tests/BugTracker.App.Tests` → all pass. Then `dotnet run --project src/BugTracker.App -- --demo`; `curl http://127.0.0.1:5088/api/status` → JSON with `"demo":true` and `"configured":true`.
 
@@ -790,10 +796,17 @@ public sealed class AppOptions {
 public static class AppHost { public static WebApplication Build(AppOptions options); }
 
 public interface ICredentialStore { string? ReadPat(); void WritePat(string pat); void DeletePat(); }
+public sealed class WindowsCredentialStore : ICredentialStore {
+    public WindowsCredentialStore(string targetName = "AzureDevOpsBugHistoryTracker:PAT");
+}
+public sealed class AdoClientFactory : IAdoClientFactory {      // real AdoHttpClient from stored settings and PAT
+    public AdoClientFactory(TrackerStore store, ICredentialStore credentials, IHttpClientFactory http);
+}
 
 public sealed class ScanCoordinator : BackgroundService {
     public bool IsScanning { get; }
     public bool TryRequestScan();            // false when busy
+    public Task<T> RunExclusiveAsync<T>(Func<CancellationToken, Task<T>> work, CancellationToken ct);  // waits for the gate
     public Task RunOnceAsync(CancellationToken ct);   // one regular scan plus pending backfill months; used by tests
     public event Action<ScanRun>? ScanFinished;
 }
@@ -833,6 +846,10 @@ public sealed record StatusDto(bool Configured, bool HasPat, bool Scanning, Scan
 | `Coordinator_RunsBackfillMonthsUntilDone` | backfill scheduled over three months; `RunOnceAsync` → one regular run and three backfill runs |
 | `Coordinator_StopsBackfillWhenCancelled` | `POST /api/backfill/cancel` then `RunOnceAsync` → no backfill run; after `resume` they run |
 | `Coordinator_SurvivesFailedScan` | fake throws, then succeeds → second `RunOnceAsync` records `Succeeded` |
+| `RunExclusive_WaitsForRunningScan` | fake client blocks inside a scan; `RunExclusiveAsync` work has not started; after release it runs and returns its value |
+| `WindowsCredentialStore_RoundTrip` | target `AzureDevOpsBugHistoryTracker:Test:{guid}`: read is null, write then read returns the value, delete then read is null (always delete in cleanup) |
+| `AdoClientFactory_ThrowsAuthWithoutPat` | settings with a project URL, empty credential store → `Create()` throws `AdoAuthenticationException` |
+| `AdoClientFactory_BuildsClientWithPat` | PAT stored → `Create()` returns an `AdoHttpClient` |
 
 - [ ] **Step 2:** Run `dotnet test tests/BugTracker.App.Tests` → fails.
 - [ ] **Step 3:** Implement the host, guard, credential stores, factory, coordinator, endpoints, tray and `Program.Main`.
@@ -856,6 +873,7 @@ public sealed record StatusDto(bool Configured, bool HasPat, bool Scanning, Scan
 - [ ] The first save that makes the app configured sets the scan watermark to today
 - [ ] The connection test reports success, authentication failure, and other failures distinctly
 - [ ] The people list marks who has held an item in an In development state
+- [ ] A save that arrives during a scan waits for it and is then applied
 
 **Verify:** `dotnet test tests/BugTracker.App.Tests --filter "FullyQualifiedName~SettingsEndpoints|FullyQualifiedName~PeopleEndpoints"` → all pass.
 
@@ -893,6 +911,7 @@ The connection test calls `GetIterationsAsync` with a client built from the give
 | `People_FlagsSeenInDevelopment` | dev-a held a story in `Coding`; ba-a only in `New` → flags true / false; dev-a listed first |
 | `PutPerson_UpdatesFlags_AndReRuns` | tick dev-a as developer → a bug previously `NoDeveloperFound` becomes `Attributed` |
 | `PutPerson_UnknownKey_404` | 404 |
+| `PutPerson_DuringScan_WaitsAndIsApplied` | fake client blocks inside a scan; PUT ticking dev-a is sent and has not completed; release the scan → PUT returns 200 and the final attributions count dev-a as a developer |
 
 - [ ] **Step 2:** Run the Verify command → fails.
 - [ ] **Step 3:** Implement the endpoints.
@@ -915,6 +934,7 @@ The connection test calls `GetIterationsAsync` with a client built from the give
 - [ ] A decision is stored with a snapshot of the candidates shown, then attribution is re-run
 - [ ] `Attribute` is rejected when a chosen item has no developer and none is supplied
 - [ ] The queue can be filtered by status, reason, found sprint, and "only where I am a candidate"
+- [ ] Review saves, sibling loads and lookups go through `RunExclusiveAsync`
 
 **Verify:** `dotnet test --filter "FullyQualifiedName~Review"` → all pass.
 
@@ -1173,8 +1193,9 @@ public sealed record ReviewDecisionDto(string Outcome, IReadOnlyList<ReviewChoic
 - [ ] `dotnet publish src/BugTracker.App -c Release` produces an executable that serves the built web app
 - [ ] Neither document contains a real organisation, project, person or state name
 - [ ] In demo mode every page works end to end with no console or server errors
+- [ ] Started without `--demo` and with `BUGTRACKER_DATA_DIR` pointing at an empty folder, the app starts, shows the tray icon, reports `configured: false`, and shows the setup wizard
 
-**Verify:** `dotnet build && dotnet test && npm --prefix web test && dotnet publish src/BugTracker.App -c Release` → all succeed. Run the published exe with `--demo`; walk Metrics, Review (settle one bug), Settings (change a setting, see attribution change), and "Scan now".
+**Verify:** `dotnet build && dotnet test && npm --prefix web test && dotnet publish src/BugTracker.App -c Release` → all succeed. Run the published exe with `--demo`; walk Metrics, Review (settle one bug), Settings (change a setting, see attribution change), and "Scan now". Then run it without `--demo` against an empty `BUGTRACKER_DATA_DIR` and confirm the wizard appears (do not enter a real PAT).
 
 **Steps:**
 
