@@ -13,6 +13,13 @@ These are smaller findings from the milestone 1 code reviews. Each was judged sa
 - **The same project in two URL forms gets two keys.** `https://{org}.visualstudio.com/{project}` and `https://dev.azure.com/{org}/{project}` normalise differently, so switching between them offers the destructive reset.
 - **`hadData` counts only work items.** A configured project whose scans found no bugs keeps its scan state (watermark, history-scan cursor) when the project URL changes, and a reset is refused.
 - **A reset also deletes notes and people.** Decide whether those should survive a project change.
+- **Choosing which iterations count.** Found on the first real run: every dated leaf iteration under the root is a
+  sprint, including ones that should not count, such as a dated one-off event iteration. The sprint lists and charts
+  also show sprints from before the tracking start, which hold no tracked bugs. Not yet designed. One option is a list
+  of excluded iteration ids in settings. An excluded iteration would stop being a sprint, so its items would fall back
+  to the sprint whose dates contain the moment (spec 6.4) instead of getting their own column. The other option is to
+  hide sprints that end before the tracking start from the From/To lists and charts by default. Decide whether
+  pre-tracking sprints are ever useful before building either.
 - **Related bugs are visible in spot-check mode.** The blind view could reveal which candidate came from a link.
 
 ## Scanning and data
@@ -45,7 +52,6 @@ These are smaller findings from the milestone 1 code reviews. Each was judged sa
 - Hidden developers' shares are left out of "no sprint" and "before tracking", and this is not documented.
 - After a failed refetch, stale numbers stay at full opacity. Values under 0.05 show as 0.
 - An inactive developer can stay ticked with no line drawn.
-- The From/To lists include sprints before tracking start.
 - Series colours 4 and 5 fall below 3:1 contrast on white.
 - Double-clicking a note's Delete sends two DELETEs.
 
