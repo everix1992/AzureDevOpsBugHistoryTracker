@@ -161,6 +161,15 @@ public sealed class TrackerStore(IDbContextFactory<TrackerDbContext> factory)
         await tx.CommitAsync();
     }
 
+    /// <summary>The sprint calendar alone, without loading work items and revisions.</summary>
+    public async Task<SprintCalendar> GetCalendarAsync(TrackerSettings settings)
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        var nodes = (await db.Iterations.AsNoTracking().ToListAsync())
+            .Select(n => new IterationNode(n.Id, n.Path, n.Name, n.Start, n.Finish)).ToList();
+        return SprintCalendar.Build(nodes, settings.IterationRootPath);
+    }
+
     public async Task<Snapshot> LoadSnapshotAsync(TrackerSettings settings)
     {
         await using var db = await factory.CreateDbContextAsync();

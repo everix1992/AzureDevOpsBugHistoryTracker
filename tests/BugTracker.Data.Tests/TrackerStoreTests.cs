@@ -175,6 +175,20 @@ public sealed class TrackerStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task GetCalendar_BuildsFromStoredIterationsUnderTheRoot()
+    {
+        await _store.ReplaceIterationsAsync(
+        [
+            new IterationNode(1, "Demo\\Teams\\A\\Sprint 1", "Sprint 1", new DateOnly(2026, 1, 5), new DateOnly(2026, 1, 16)),
+            new IterationNode(2, "Demo\\Teams\\B\\Sprint 1", "Sprint 1", new DateOnly(2026, 1, 5), new DateOnly(2026, 1, 16)),
+        ]);
+
+        var calendar = await _store.GetCalendarAsync(new TrackerSettings { IterationRootPath = "Demo\\Teams\\A" });
+
+        Assert.Equal(1, Assert.Single(calendar.Sprints).IterationId);
+    }
+
+    [Fact]
     public async Task LoadSnapshot_BuildsCalendarAndDeveloperSet()
     {
         await _store.ReplaceIterationsAsync(

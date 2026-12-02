@@ -61,6 +61,8 @@ public static class AppHost
         app.MapSettingsEndpoints();
         app.MapPeopleEndpoints();
         app.MapReviewEndpoints();
+        app.MapMetricsEndpoints();
+        app.MapNotesEndpoints();
         app.MapFallback(ServeIndexAsync);
         return app;
     }
