@@ -1,4 +1,5 @@
 using BugTracker.Core.Model;
+using BugTracker.Core.Settings;
 
 namespace BugTracker.App.Api;
 
@@ -8,3 +9,24 @@ public sealed record UnmappedStateDto(string Type, string State);
 
 public sealed record StatusDto(bool Configured, bool HasPat, bool Scanning, ScanRun? LastScan,
     BackfillDto Backfill, IReadOnlyList<UnmappedStateDto> UnmappedStates, bool Demo);
+
+public sealed record SettingsDto(TrackerSettings Settings, bool HasPat);
+
+public sealed record SavedSettingsDto(TrackerSettings Settings, bool HasPat, bool BackfillSuggested);
+
+public sealed record SettingsRequest(TrackerSettings? Settings, string? Pat, bool? ResetData);
+
+public sealed record ConnectionTestRequest(string? ProjectUrl, string? Pat);
+
+public enum ConnectionKind { Ok, Auth, BadUrl, Other }
+
+public sealed record ConnectionTestDto(bool Ok, ConnectionKind Kind, string? Error = null);
+
+public sealed record StateDto(string Name, bool HistoricalOnly);
+
+public sealed record TypeStatesDto(string Type, IReadOnlyList<StateDto> States);
+
+public sealed record PersonDto(string Key, string DisplayName, bool IsDeveloper, bool IsActive, bool IsMe,
+    bool SeenInDevelopment);
+
+public sealed record PersonUpdateRequest(bool IsDeveloper, bool IsActive, bool IsMe);

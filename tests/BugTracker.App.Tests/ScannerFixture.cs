@@ -274,6 +274,8 @@ public sealed class CountingClientFactory(FakeAdoClient fake) : IAdoClientFactor
         return new RecordingClient(fake, this);
     }
 
+    public IAdoClient Create(string projectUrl, string pat, int maxRequestsPerMinute) => new RecordingClient(fake, this);
+
     private sealed class RecordingClient(FakeAdoClient fake, CountingClientFactory owner) : IAdoClient
     {
         public int ThrottleWaits => fake.ThrottleWaits;

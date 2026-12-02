@@ -57,6 +57,8 @@ public static class AppHost
         app.UseMiddleware<LocalRequestGuard>();
         app.UseStaticFiles();
         app.MapStatusEndpoints(options.Demo);
+        app.MapSettingsEndpoints();
+        app.MapPeopleEndpoints();
         app.MapFallback(ServeIndexAsync);
         return app;
     }
@@ -108,6 +110,8 @@ public static class AppHost
         private readonly FakeAdoClient _fake = DemoDataset.Build(DateOnly.FromDateTime(time.GetUtcNow().UtcDateTime));
 
         public IAdoClient Create() => _fake;
+
+        public IAdoClient Create(string projectUrl, string pat, int maxRequestsPerMinute) => _fake;
     }
 
     /// <summary>Fills a demo host before the server starts listening: settings, PAT, a scan, the whole backfill,

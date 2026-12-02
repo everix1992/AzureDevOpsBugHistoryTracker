@@ -35,7 +35,7 @@ public static class StatusEndpoints
             => SetCancelledAsync(coordinator, store, false, ct));
     }
 
-    private static BackfillDto ToDto(ScanState state)
+    internal static BackfillDto ToDto(ScanState state)
         => new(state.BackfillNextMonth is not null, state.BackfillNextMonth, state.BackfillUntil, state.BackfillCancelled);
 
     // The scan's own read-modify-write of the scan state would overwrite this flag, so it goes through the gate.

@@ -15,7 +15,9 @@ public sealed class AdoClientFactory(TrackerStore store, ICredentialStore creden
         var pat = credentials.ReadPat();
         if (string.IsNullOrEmpty(pat)) throw new AdoAuthenticationException("No personal access token is stored.");
         var settings = store.GetSettingsAsync().GetAwaiter().GetResult();
-        return new AdoHttpClient(http.CreateClient(HttpClientName), settings.ProjectUrl, pat,
-            settings.MaxRequestsPerMinute);
+        return Create(settings.ProjectUrl, pat, settings.MaxRequestsPerMinute);
     }
+
+    public IAdoClient Create(string projectUrl, string pat, int maxRequestsPerMinute)
+        => new AdoHttpClient(http.CreateClient(HttpClientName), projectUrl, pat, maxRequestsPerMinute);
 }

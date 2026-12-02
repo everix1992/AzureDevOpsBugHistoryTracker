@@ -118,6 +118,9 @@ public sealed class ScriptedClientFactory(IAdoClientFactory inner) : IAdoClientF
 
     public IAdoClient Create() => new Client(inner.Create(), this);
 
+    public IAdoClient Create(string projectUrl, string pat, int maxRequestsPerMinute)
+        => new Client(inner.Create(projectUrl, pat, maxRequestsPerMinute), this);
+
     private sealed class Client(IAdoClient fake, ScriptedClientFactory owner) : IAdoClient
     {
         public int ThrottleWaits => fake.ThrottleWaits;
