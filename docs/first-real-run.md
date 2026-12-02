@@ -320,8 +320,9 @@ Repeat with your story type, for example `User%20Story`.
 ## 8. Revision histories longer than 200 entries page correctly
 
 **Why it matters.** The app reads a history 200 revisions at a time (`$top=200&$skip=...`). It stops at the first
-page that has fewer than 200. If Azure DevOps ignored `$skip`, every page would come back full and the read would
-never end.
+page that has fewer than 200. If Azure DevOps ignored `$skip`, every page would come back full. The app guards
+against that: a page that starts at or before a revision already read, or a history past 10,000 revisions, fails the
+scan with an error instead of reading forever.
 
 **Check.** Find an item with more than 200 revisions:
 
@@ -343,9 +344,8 @@ $p2 = Invoke-RestMethod -Headers $h "$env:ADO_ORG/_apis/wit/workItems/$id/revisi
   there are more pages.
 - **In the app:** if that item is a story linked from a bug, the scans finish normally. The Review page shows the
   story's developer and when its development finished.
-- **If page 2 starts again at revision 1, or a scan never finishes:** the second symptom shows as the page header
-  staying on "Scanning" with no new scan log row. Exit the app, then fix `GetRevisionsAsync` in
-  `src/BugTracker.Ado/AdoHttpClient.cs`, for example by stopping when revision numbers repeat or by following the
+- **If page 2 starts again at revision 1:** scans fail, and the scan log shows "paging of work item ...'s history
+  did not move on". Fix `GetRevisionsAsync` in `src/BugTracker.Ado/AdoHttpClient.cs`, for example by following the
   continuation token. Add a test.
 
 ## 9. The assignee is an identity with a stable key

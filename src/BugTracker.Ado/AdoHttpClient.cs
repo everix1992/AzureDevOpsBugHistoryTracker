@@ -76,6 +76,7 @@ public sealed class AdoHttpClient : IAdoClient
     private const int WiqlLimit = 20000;
     private const int BatchSize = 200;
     private const int PageSize = 200;
+    private const int MaxRevisions = 10_000;
     private const int IterationDepth = 14;
     private const int MaxRetries = 5;
     private const double MaxWaitSeconds = 300;
@@ -134,15 +135,24 @@ public sealed class AdoHttpClient : IAdoClient
 
     public async Task<IReadOnlyList<AdoRevision>> GetRevisionsAsync(int id, CancellationToken ct)
     {
+        // Paging ends at the first short page. If Azure DevOps ignored $skip, every page would be full and the loop would
+        // hold the scan gate forever, so a page that does not move on, or a history past the limit, ends it.
         var result = new List<AdoRevision>();
         while (true)
         {
             var url = $"{_org}/_apis/wit/workItems/{id}/revisions?$top={PageSize}&$skip={result.Count}&api-version=7.1";
             var root = await SendAsync(() => Get(url), ct);
-            var page = root.GetProperty("value");
-            foreach (var entry in page.EnumerateArray())
-                result.Add(new AdoRevision(entry.GetProperty("id").GetInt32(), entry.GetProperty("rev").GetInt32(), Fields(entry)));
-            if (page.GetArrayLength() < PageSize) return result;
+            var page = root.GetProperty("value").EnumerateArray()
+                .Select(e => new AdoRevision(e.GetProperty("id").GetInt32(), e.GetProperty("rev").GetInt32(), Fields(e)))
+                .ToList();
+            if (page.Count > 0 && result.Count > 0 && page[0].Rev <= result[^1].Rev)
+                throw new AdoRequestException(
+                    $"Azure DevOps paging of work item {id}'s history did not move on: a page started again at revision {page[0].Rev}.");
+            result.AddRange(page);
+            if (result.Count > MaxRevisions)
+                throw new AdoRequestException(
+                    $"Work item {id} has more than {MaxRevisions.ToString("N0", CultureInfo.InvariantCulture)} revisions; its history was not read.");
+            if (page.Count < PageSize) return result;
         }
     }
 

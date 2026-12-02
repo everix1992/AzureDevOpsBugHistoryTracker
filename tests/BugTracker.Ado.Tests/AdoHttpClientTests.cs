@@ -121,6 +121,48 @@ public class AdoHttpClientTests
         Assert.Equal("https://dev.azure.com/demo-org/_apis/wit/workItems/100/revisions?$top=200&$skip=200&api-version=7.1", rig.Handler.Requests[1].Url);
     }
 
+    private static HttpResponseMessage RevisionPage(int firstRev, int count) =>
+        StubHandler.Json("{\"count\":" + count + ",\"value\":[" + string.Join(",", Enumerable.Range(firstRev, count)
+            .Select(rev => "{\"id\":100,\"rev\":" + rev + ",\"fields\":{\"System.State\":\"New\"}}")) + "]}");
+
+    [Fact]
+    public async Task GetRevisions_FailsWhenAPageRepeats()
+    {
+        var rig = new Rig();
+        rig.Handler.Default = _ => RevisionPage(1, 200);
+
+        var ex = await Assert.ThrowsAsync<AdoRequestException>(() => rig.Client.GetRevisionsAsync(100, default));
+
+        Assert.Contains("did not move on", ex.Message);
+        Assert.Equal(2, rig.Handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task GetRevisions_FailsPast10000Revisions()
+    {
+        var rig = new Rig();
+        rig.Handler.Default = _ => RevisionPage(rig.Handler.Requests.Count * 200 - 199, 200);
+
+        var ex = await Assert.ThrowsAsync<AdoRequestException>(() => rig.Client.GetRevisionsAsync(100, default));
+
+        Assert.Contains("10,000", ex.Message);
+        Assert.Equal(51, rig.Handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task GetRevisions_Reads10000Revisions()
+    {
+        var rig = new Rig();
+        rig.Handler.Default = _ => rig.Handler.Requests.Count <= 50
+            ? RevisionPage(rig.Handler.Requests.Count * 200 - 199, 200)
+            : RevisionPage(1, 0);
+
+        var revisions = await rig.Client.GetRevisionsAsync(100, default);
+
+        Assert.Equal(10_000, revisions.Count);
+        Assert.Equal(10_000, revisions[^1].Rev);
+    }
+
     [Fact]
     public async Task GetIterations_FlattensAndNormalises()
     {
