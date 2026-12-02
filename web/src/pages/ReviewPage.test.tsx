@@ -323,6 +323,41 @@ describe('ReviewPage', () => {
     expect(within(queue()).queryByText(/\(501\)/)).not.toBeInTheDocument()
   })
 
+  it('settling the last loaded bug fetches the rest of the queue', async () => {
+    let listCalls = 0
+    const api = fakeApi(
+      routes({
+        'GET /api/review': () => {
+          listCalls += 1
+          return { body: listCalls === 1 ? { total: 2, items: [bug(501)] } : { total: 1, items: [bug(502)] } }
+        },
+        'PUT /api/review/501': savedRow,
+      }),
+    )
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(await screen.findByRole('button', { name: 'No developer cause' }))
+
+    expect(await screen.findByRole('heading', { name: /\(502\)/ })).toBeInTheDocument()
+    expect(api.callsTo('GET', '/api/review')).toHaveLength(2)
+    expect(screen.queryByText('Nothing to review')).not.toBeInTheDocument()
+  })
+
+  it('the found-sprint filter is sent', async () => {
+    const api = fakeApi(routes())
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByRole('heading', { name: /\(501\)/ })
+
+    await user.selectOptions(screen.getByLabelText('Found in sprint'), 'Sprint 12')
+
+    await waitFor(() =>
+      expect(api.callsTo('GET', '/api/review').at(-1)?.url).toBe('/api/review?status=NeedsReview&foundSprintId=12'),
+    )
+    await screen.findByRole('heading', { name: /\(501\)/ })
+  })
+
   it('defer saves and advances, keeping the bug in the queue', async () => {
     const api = fakeApi(
       routes({

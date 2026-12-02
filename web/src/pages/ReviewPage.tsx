@@ -39,6 +39,7 @@ export default function ReviewPage() {
   const [statsError, setStatsError] = useState<string | null>(null)
   // Each queue load or sample draw takes a number; an answer that arrives after a newer request is dropped.
   const requestSeq = useRef(0)
+  const [queueReload, setQueueReload] = useState(0)
 
   useEffect(() => {
     let live = true
@@ -80,7 +81,7 @@ export default function ReviewPage() {
         setSelectedId(null)
         setListError(errorText(e, 'The review list could not be read.'))
       })
-  }, [spotCheck, filters])
+  }, [spotCheck, filters, queueReload])
 
   async function refreshStats() {
     try {
@@ -127,10 +128,17 @@ export default function ReviewPage() {
 
   function removeAndAdvance(bugId: number) {
     const current = rows ?? []
-    const next = nextAfter(current, bugId)
-    setRows(current.filter((r) => r.bugId !== bugId))
+    const remaining = current.filter((r) => r.bugId !== bugId)
+    // The list holds one page; once it is used up, bugs beyond it still wait on the server.
+    if (!spotCheck && remaining.length === 0 && total - 1 > 0) {
+      setRows(null)
+      setSelectedId(null)
+      setQueueReload((n) => n + 1)
+      return
+    }
+    setRows(remaining)
     setTotal((t) => Math.max(0, t - 1))
-    setSelectedId(next)
+    setSelectedId(nextAfter(current, bugId))
   }
 
   function onSaved(bugId: number, row: ReviewRow) {
