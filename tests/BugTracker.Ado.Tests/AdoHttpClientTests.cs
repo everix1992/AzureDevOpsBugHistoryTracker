@@ -443,6 +443,35 @@ public class AdoHttpClientTests
         Assert.DoesNotContain(Convert.ToBase64String(Encoding.ASCII.GetBytes(":" + Rig.Pat)), ex.Message);
     }
 
+    [Fact]
+    public async Task ErrorResponse_IncludesAzureDevOpsMessage()
+    {
+        var rig = new Rig();
+        rig.Handler.Enqueue(StubHandler.Json("{\"message\":\"VS402337: too many results\"}", HttpStatusCode.BadRequest));
+
+        var ex = await Assert.ThrowsAsync<AdoRequestException>(() => rig.Client.GetStatesAsync("Bug", default));
+
+        Assert.Equal(HttpStatusCode.BadRequest, ex.Status);
+        Assert.Contains("400", ex.Message);
+        Assert.Contains("VS402337: too many results", ex.Message);
+    }
+
+    [Fact]
+    public async Task ErrorResponse_MessageIsTruncatedAndOmitsPat()
+    {
+        var rig = new Rig();
+        var basic = Convert.ToBase64String(Encoding.ASCII.GetBytes(":" + Rig.Pat));
+        var message = $"bad token {Rig.Pat} {basic} " + new string('x', 1000);
+        rig.Handler.Enqueue(StubHandler.Json(JsonSerializer.Serialize(new { message }), HttpStatusCode.BadRequest));
+
+        var ex = await Assert.ThrowsAsync<AdoRequestException>(() => rig.Client.GetStatesAsync("Bug", default));
+
+        Assert.Contains("bad token", ex.Message);
+        Assert.DoesNotContain(Rig.Pat, ex.Message);
+        Assert.DoesNotContain(basic, ex.Message);
+        Assert.True(ex.Message.Length < 500, ex.Message);
+    }
+
     [Theory]
     [InlineData("http://dev.azure.com/o/p")]
     [InlineData("https://example.test/o/p")]

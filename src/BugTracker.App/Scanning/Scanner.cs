@@ -123,6 +123,7 @@ public sealed class Scanner(TrackerStore store, IAdoClientFactory ado, TimeProvi
         Session? session = null;
         ScanResult result;
         string? error = null;
+        Exception? failure = null;
         try
         {
             var settings = await store.GetSettingsAsync();
@@ -138,11 +139,13 @@ public sealed class Scanner(TrackerStore store, IAdoClientFactory ado, TimeProvi
         {
             result = ScanResult.AuthFailed;
             error = e.Message;
+            failure = e;
         }
         catch (Exception e)
         {
             result = ScanResult.Failed;
             error = e.Message;
+            failure = e;
         }
 
         var waits = session?.Client.ThrottleWaits ?? 0;
@@ -152,7 +155,7 @@ public sealed class Scanner(TrackerStore store, IAdoClientFactory ado, TimeProvi
             log.LogInformation("{Kind} scan succeeded: {Items} items and {Revisions} revisions fetched.", kind,
                 run.ItemsFetched, run.RevisionsFetched);
         else
-            log.LogWarning("{Kind} scan ended as {Result}: {Error}", kind, result, error);
+            log.LogWarning(failure, "{Kind} scan ended as {Result}: {Error}", kind, result, error);
         return await store.AddScanRunAsync(run);
     }
 

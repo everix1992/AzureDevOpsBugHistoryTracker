@@ -81,10 +81,12 @@ public sealed class AdoHttpClient : IAdoClient
     private const int MaxRetries = 5;
     private const double MaxWaitSeconds = 300;
     private const double DefaultWaitSeconds = 30;
+    private const int MaxDetailLength = 300;
 
     private readonly HttpClient _http;
     private readonly string _project;
     private readonly string _org;
+    private readonly string _pat;
     private readonly string _authorization;
     private readonly TimeSpan _minSpacing;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
@@ -105,6 +107,7 @@ public sealed class AdoHttpClient : IAdoClient
         _project = parts.ProjectBase;
         _org = parts.OrganisationBase;
         _http = http;
+        _pat = pat;
         _authorization = Convert.ToBase64String(Encoding.ASCII.GetBytes(":" + pat));
         _minSpacing = TimeSpan.FromSeconds(60.0 / maxRequestsPerMinute);
         _delay = delay ?? ((t, ct) => Task.Delay(t, ct));
@@ -262,7 +265,8 @@ public sealed class AdoHttpClient : IAdoClient
                 if (status is HttpStatusCode.Unauthorized or HttpStatusCode.NonAuthoritativeInformation)
                     throw new AdoAuthenticationException($"Azure DevOps rejected the credentials or asked for sign-in (status {(int)status}).");
                 if (!response.IsSuccessStatusCode)
-                    throw new AdoRequestException($"Azure DevOps request failed with status {(int)status}.", status);
+                    throw new AdoRequestException(
+                        $"Azure DevOps request failed with status {(int)status}{await ErrorDetailAsync(response, ct)}", status);
 
                 var mediaType = response.Content.Headers.ContentType?.MediaType ?? "";
                 if (mediaType.Length > 0 && !mediaType.EndsWith("json", StringComparison.OrdinalIgnoreCase))
@@ -283,6 +287,29 @@ public sealed class AdoHttpClient : IAdoClient
         {
             _gate.Release();
         }
+    }
+
+    /// <returns>": " and the <c>message</c> field of an Azure DevOps error body, shortened and with the PAT removed, then
+    /// "."; or just "." when the body has no such field.</returns>
+    private async Task<string> ErrorDetailAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        string? message;
+        try
+        {
+            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            message = body.RootElement.ValueKind == JsonValueKind.Object
+                      && body.RootElement.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
+                ? m.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            message = null;
+        }
+        if (string.IsNullOrWhiteSpace(message)) return ".";
+        if (_pat.Length > 0) message = message.Replace(_pat, "***", StringComparison.Ordinal);
+        message = message.Replace(_authorization, "***", StringComparison.Ordinal).Trim();
+        return ": " + (message.Length > MaxDetailLength ? message[..MaxDetailLength] + "..." : message);
     }
 
     private async Task WaitForPendingThrottle(CancellationToken ct)

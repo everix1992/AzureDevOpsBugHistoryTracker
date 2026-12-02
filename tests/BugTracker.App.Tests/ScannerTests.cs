@@ -1,7 +1,9 @@
 using System.Net;
 using BugTracker.Ado;
+using BugTracker.App.Scanning;
 using BugTracker.Core.Model;
 using BugTracker.Data;
+using Microsoft.Extensions.Logging;
 using static BugTracker.App.Tests.ScannerFixture;
 
 namespace BugTracker.App.Tests;
@@ -10,6 +12,33 @@ public sealed class ScannerTests
 {
     private const string WorkItemType = "System.WorkItemType";
     private const string TeamProject = "System.TeamProject";
+
+    private sealed class HttpFactory(HttpMessageHandler handler) : IAdoClientFactory
+    {
+        public IAdoClient Create() => Create("https://dev.azure.com/demo-org/Demo", "test-pat", 600);
+
+        public IAdoClient Create(string projectUrl, string pat, int maxRequestsPerMinute)
+            => new AdoHttpClient(new HttpClient(handler), projectUrl, pat, maxRequestsPerMinute);
+    }
+
+    private sealed class AnswerAll(HttpStatusCode status, string json) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            => Task.FromResult(new HttpResponseMessage(status)
+                { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") });
+    }
+
+    private sealed class ListLogger<T> : ILogger<T>
+    {
+        public List<(LogLevel Level, Exception? Exception)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Entries.Add((logLevel, exception));
+    }
 
     // Feature 10 holds story 100 (dev-a) and bug 500, created today, which relates to 100.
     private static void AddTodaysBugAndStory(ScannerFixture f)
@@ -691,5 +720,22 @@ public sealed class ScannerTests
         var attribution = await f.AttributionOfAsync(500);
         Assert.Equal((AttributionStatus.OutOfScope, OutOfScopeReason.ExcludedAncestor),
             (attribution.Status, attribution.OutOfScopeReason));
+    }
+
+    [Fact]
+    public async Task FailedScan_RecordsAzureDevOpsMessage_AndLogsTheException()
+    {
+        using var f = await CreateAsync();
+        var log = new ListLogger<Scanner>();
+        var scanner = new Scanner(f.Store,
+            new HttpFactory(new AnswerAll(HttpStatusCode.BadRequest, "{\"message\":\"VS402337: too many results\"}")),
+            f.Time, log);
+
+        var run = await scanner.RunRegularAsync(default);
+
+        Assert.Equal(ScanResult.Failed, run.Result);
+        Assert.Contains("VS402337: too many results", run.Error);
+        var warning = Assert.Single(log.Entries, e => e.Level == LogLevel.Warning);
+        Assert.IsType<AdoRequestException>(warning.Exception);
     }
 }
