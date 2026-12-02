@@ -103,6 +103,7 @@ public sealed class TestApp : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         Client.Dispose();
+        await _app.StopAsync();
         await _app.DisposeAsync();
         Fixture.Dispose();
         SqliteConnection.ClearAllPools();

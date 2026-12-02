@@ -146,6 +146,12 @@ public sealed class ScanCoordinator(Scanner scanner, TrackerStore store, ICreden
         }
     }
 
+    public override Task StopAsync(CancellationToken cancellationToken)
+    {
+        _shutdown.Cancel();
+        return base.StopAsync(cancellationToken);
+    }
+
     public override void Dispose()
     {
         _shutdown.Cancel();
