@@ -472,14 +472,36 @@ public sealed class ReviewEndpointsTests
         var raw = await RawAsync(await app.Client.GetAsync("/api/review/500?blind=true"));
 
         var detail = JsonDocument.Parse(raw).RootElement;
-        Assert.Equal([101, 100], Ids(detail.GetProperty("candidates")));
-        Assert.All(detail.GetProperty("candidates").EnumerateArray(),
-            c => Assert.Equal("Candidate", c.GetProperty("fact").GetProperty("source").GetString()));
+        var candidates = detail.GetProperty("candidates").EnumerateArray().ToList();
+        Assert.Equal([101, 100], candidates.Select(c => c.GetProperty("itemId").GetInt32()));
+        foreach (var banned in new[] { "source", "sameParentAsBug", "createdBeforeBug" })
+            Assert.DoesNotContain(banned, raw, StringComparison.OrdinalIgnoreCase);
+        var shape = candidates.Select(c => string.Join(",", c.EnumerateObject().Select(p => p.Name).Order())).Distinct();
+        Assert.Single(shape);
         Assert.Equal(JsonValueKind.Null, detail.GetProperty("decision").ValueKind);
         Assert.Equal("SpotCheck", detail.GetProperty("bug").GetProperty("status").GetString());
         Assert.DoesNotContain(Rule, raw);
         Assert.DoesNotContain("Related", raw);
         Assert.DoesNotContain("Sibling", raw);
+    }
+
+    [Fact]
+    public async Task SpotCheck_BlindGet_TiesBreakByItemId_WhateverTheSource()
+    {
+        await using var app = await NewAppAsync();
+        var f = app.Fixture;
+        f.AddFeature(10);
+        f.AddFeature(11);
+        f.AddStory(105, parent: 11, created: f.DaysAgo(50), developer: DevA, finished: f.DaysAgo(5));
+        f.AddStory(101, parent: 10, created: f.DaysAgo(50), developer: DevB, finished: f.DaysAgo(5));
+        f.AddBug(500, created: f.TodayAt(10), parent: 10, related: [105]);
+        await ScanAsync(app);
+        await JsonOfAsync(await SampleAsync(app));
+
+        var detail = await GetAsync(app, "/api/review/500?blind=true");
+
+        Assert.Equal([101, 105], detail.GetProperty("candidates").EnumerateArray()
+            .Select(c => c.GetProperty("itemId").GetInt32()));
     }
 
     [Fact]

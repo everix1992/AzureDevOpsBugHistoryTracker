@@ -10,7 +10,7 @@ namespace BugTracker.App.Api;
 public static class ReviewEndpoints
 {
     private const int DefaultPage = 50, MaxPage = 200, DefaultSample = 10, MaxSample = 50;
-    private const string BlindStatus = "SpotCheck", BlindSource = "Candidate";
+    private const string BlindStatus = "SpotCheck";
 
     private static readonly JsonSerializerOptions SnapshotJson = new(JsonSerializerDefaults.Web);
 
@@ -66,8 +66,8 @@ public static class ReviewEndpoints
                 a.Method?.ToString(), a.Rule, a.Deferred, SprintName(a.FoundSprintIterationId), shares, url);
         }
 
-        public CandidateDto Candidate(CandidateFact fact, string? source = null)
-            => new(source is null ? fact : fact with { Source = source },
+        public CandidateDto Candidate(CandidateFact fact)
+            => new(fact,
                 fact.DeveloperKeys.Select(k => names.GetValueOrDefault(k, k)).ToList(),
                 SprintName(fact.SprintIterationId));
 
@@ -83,7 +83,7 @@ public static class ReviewEndpoints
                     : new ReviewDecisionDto(decision.Outcome.ToString(), decision.Choices, decision.DecidedUtc));
         }
 
-        public ReviewDetailDto BlindDetail(int bugId)
+        public BlindReviewDetailDto BlindDetail(int bugId)
         {
             var states = new StateMap(Settings);
             DateTime? Finished(CandidateFact f)
@@ -93,13 +93,18 @@ public static class ReviewEndpoints
                     .DevFinishedUtc;
             }
 
+            // Source and the same-parent / created-before facts are left out: they would show which candidates are
+            // Related links, and so which one a rule picked.
             var candidates = Candidates(bugId)
                 .Select(f => (Fact: f, Finished: Finished(f)))
                 .OrderBy(x => x.Finished is null)
                 .ThenByDescending(x => x.Finished)
-                .Select(x => Candidate(x.Fact, BlindSource))
+                .ThenBy(x => x.Fact.ItemId)
+                .Select(x => new BlindCandidateDto(x.Fact.ItemId, x.Fact.Type, x.Fact.Title, x.Fact.State,
+                    x.Fact.DeveloperKeys, x.Fact.DeveloperKeys.Select(k => names.GetValueOrDefault(k, k)).ToList(),
+                    SprintName(x.Fact.SprintIterationId), x.Fact.DaysFromDevFinishToBug))
                 .ToList();
-            return new ReviewDetailDto(Row(bugId, true), candidates, null);
+            return new BlindReviewDetailDto(Row(bugId, true), candidates, null);
         }
     }
 

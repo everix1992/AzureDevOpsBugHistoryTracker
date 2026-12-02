@@ -43,6 +43,13 @@ public sealed record CandidateDto(CandidateFact Fact, IReadOnlyList<string> Deve
 
 public sealed record ReviewDecisionDto(string Outcome, IReadOnlyList<ReviewChoice> Choices, DateTime DecidedUtc);
 
+public sealed record BlindCandidateDto(int ItemId, string Type, string Title, string State,
+    IReadOnlyList<string> DeveloperKeys, IReadOnlyList<string> DeveloperNames, string? SprintName,
+    int? DaysFromDevFinishToBug);
+
+public sealed record BlindReviewDetailDto(ReviewRow Bug, IReadOnlyList<BlindCandidateDto> Candidates,
+    ReviewDecisionDto? Decision);
+
 public sealed record ReviewListDto(int Total, IReadOnlyList<ReviewRow> Items);
 
 public sealed record ReviewDetailDto(ReviewRow Bug, IReadOnlyList<CandidateDto> Candidates, ReviewDecisionDto? Decision);
