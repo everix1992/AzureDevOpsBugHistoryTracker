@@ -34,10 +34,13 @@ public static class PeopleEndpoints
         var snapshot = await store.LoadSnapshotAsync(settings);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in snapshot.Items.Values)
-            foreach (var revision in snapshot.RevisionsByItem[item.Id])
-                if (revision.AssignedToKey is { } key
-                    && map.Categorize(item.Type, revision.State) == StateCategory.InDevelopment)
+        {
+            var revisions = snapshot.RevisionsByItem[item.Id].OrderBy(r => r.Rev).ToList();
+            var categories = map.CategorizeHistory(item.Type, revisions);
+            for (var i = 0; i < revisions.Count; i++)
+                if (revisions[i].AssignedToKey is { } key && categories[i] == StateCategory.InDevelopment)
                     seen.Add(key);
+        }
 
         return (await store.GetPeopleAsync())
             .Select(p => new PersonDto(p.Key, p.DisplayName, p.IsDeveloper, p.IsActive, p.IsMe, seen.Contains(p.Key)))

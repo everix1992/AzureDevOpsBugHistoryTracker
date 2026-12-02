@@ -12,10 +12,11 @@ public static class DevelopmentSprintResolver
         StateMap states, SprintCalendar calendar)
     {
         var ordered = revisions.OrderBy(r => r.Rev).ToList();
+        var categories = states.CategorizeHistory(item.Type, ordered);
         for (var i = 1; i < ordered.Count; i++)
         {
-            var before = states.Categorize(item.Type, ordered[i - 1].State);
-            var after = states.Categorize(item.Type, ordered[i].State);
+            var before = categories[i - 1];
+            var after = categories[i];
             if (before == StateCategory.InDevelopment && after is StateCategory.Resolved or StateCategory.Closed)
             {
                 var sprint = calendar.ById(ordered[i - 1].IterationId) ?? calendar.Containing(ordered[i].ChangedUtc);

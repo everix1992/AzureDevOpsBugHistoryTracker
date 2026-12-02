@@ -11,10 +11,13 @@ public static class DeveloperResolver
         StateMap states, IReadOnlySet<string> developerKeys, DateTime? cutoffUtc = null)
     {
         var result = new List<string>();
-        foreach (var r in revisions.OrderBy(r => r.Rev))
+        var ordered = revisions.OrderBy(r => r.Rev).ToList();
+        var categories = states.CategorizeHistory(workItemType, ordered);
+        for (var i = 0; i < ordered.Count; i++)
         {
+            var r = ordered[i];
             if (cutoffUtc is { } cutoff && r.ChangedUtc > cutoff) continue;
-            if (states.Categorize(workItemType, r.State) != StateCategory.InDevelopment) continue;
+            if (categories[i] != StateCategory.InDevelopment) continue;
             if (r.AssignedToKey is { } key && developerKeys.Contains(key) && !result.Contains(key))
                 result.Add(key);
         }

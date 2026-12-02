@@ -20,6 +20,7 @@ public class DeveloperResolverTests
                 ["Retired Coding"] = StateCategory.InDevelopment,
                 ["Awaiting Test"] = StateCategory.Resolved,
                 ["Closed"] = StateCategory.Closed,
+                ["Paused"] = StateCategory.OnHold,
             }
         }
     });
@@ -72,5 +73,38 @@ public class DeveloperResolverTests
         var revs = new[] { R(1, "Coding", "dev-a", at) };
         Assert.Equal(["dev-a"], DeveloperResolver.Resolve(Type, revs, States(), Devs, at));
         Assert.Empty(DeveloperResolver.Resolve(Type, revs, States(), Devs, at.AddSeconds(-1)));
+    }
+
+    [Fact]
+    public void Resolve_CountsWhoeverHoldsItOnHoldDuringDevelopment()
+    {
+        var revs = new[]
+        {
+            R(1, "Coding", "dev-a"), R(2, "Paused", "dev-a"), R(3, "Paused", "dev-b"), R(4, "Awaiting Test", "qa-a"),
+        };
+        Assert.Equal(["dev-a", "dev-b"], DeveloperResolver.Resolve(Type, revs, States(), Devs));
+    }
+
+    [Fact]
+    public void Resolve_SkipsOnHoldOutsideDevelopment()
+    {
+        var revs = new[]
+        {
+            R(1, "Paused", "dev-a"), R(2, "New", "dev-a"), R(3, "Paused", "dev-a"), R(4, "Coding", "dev-b"),
+            R(5, "Awaiting Test", "qa-a"), R(6, "Paused", "dev-a"),
+        };
+        Assert.Equal(["dev-b"], DeveloperResolver.Resolve(Type, revs, States(), Devs));
+    }
+
+    [Fact]
+    public void Resolve_IgnoresOnHoldRevisionsAfterCutoff()
+    {
+        var revs = new[]
+        {
+            R(1, "Coding", "dev-a", new DateTime(2026, 1, 10, 0, 0, 0, DateTimeKind.Utc)),
+            R(2, "Paused", "dev-b", new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc)),
+        };
+        var cutoff = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(["dev-a"], DeveloperResolver.Resolve(Type, revs, States(), Devs, cutoff));
     }
 }

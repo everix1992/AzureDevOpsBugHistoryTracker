@@ -94,7 +94,9 @@ On first start the dashboard shows a setup wizard:
 1. **Connection**: the project URL and PAT, with a **Test connection** button.
 2. **Tracking start date**: bugs created before it are not counted. Today is the default. An earlier date makes the
    app read that history one calendar month at a time after the first scan.
-3. **States**: sort each state of each bug and story type into New, In development, Resolved, Closed or Ignored.
+3. **States**: sort each state of each bug and story type into New, In development, Resolved, Closed, On hold or
+   Ignored. On hold suits a state for a pause that can happen at any stage: the app counts it as whatever the
+   item was in just before it.
 4. **Scope**: the iteration root, area paths to include or exclude, and work item ids whose descendants are
    excluded (for example a production-support Feature).
 5. **First scan**, then **Developers**: tick the people whose work is measured, and mark which one is you.

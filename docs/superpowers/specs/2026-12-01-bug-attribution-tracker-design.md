@@ -172,11 +172,18 @@ reported as "PAT invalid or expired", distinct from other failures.
 ### 6.1 Terms
 
 - **State categories.** Every state of every tracked work item type is mapped
-  in settings to one of: New, In development, Resolved, Closed, Ignored.
-  Several states may share a category (a project may have both a current and
-  a legacy "in development" state). "Resolved" means past development: waiting
-  for or in QA, UAT or deployment. "Ignored" means removed or otherwise not to
-  be counted.
+  in settings to one of: New, In development, Resolved, Closed, On hold,
+  Ignored. Several states may share a category (a project may have both a
+  current and a legacy "in development" state). "Resolved" means past
+  development: waiting for or in QA, UAT or deployment. "Ignored" means removed
+  or otherwise not to be counted. "On hold" is for a pause that can happen at
+  any stage, such as waiting on someone outside the team. **(decided)**
+  Wherever these rules read a category from revision history (6.3, 6.4), a
+  revision in an On hold state
+  takes the category of the last revision before it that was not on hold, or
+  none if there is no such revision. So a pause during development still
+  counts as development, and a pause during QA as past it. An item currently on
+  hold is not Ignored (6.2).
 - **Developer list.** The people who count as developers (section 9.5).
 - **Bug types and story types.** Lists of work item type names in settings.
   Defaults: `Bug`, and `User Story`.

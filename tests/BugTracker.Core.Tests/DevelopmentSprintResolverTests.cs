@@ -39,6 +39,31 @@ public class DevelopmentSprintResolverTests
     }
 
     [Fact]
+    public void Sprint_OnHoldDuringDevelopmentEndsAtTheMoveOutOfHold()
+    {
+        var result = Run(Item(Undated),
+            R(1, "Coding", U(2026, 1, 5), S1),
+            R(2, "Paused", U(2026, 1, 20), S1),
+            R(3, "Paused", U(2026, 2, 3), S2),
+            R(4, "Awaiting Test", U(2026, 2, 10), S2),
+            R(5, "Awaiting Test", U(2026, 2, 12), Undated));
+        Assert.Equal(S2, result.Sprint!.IterationId);
+        Assert.Equal(U(2026, 2, 10), result.DevFinishedUtc);
+    }
+
+    [Fact]
+    public void Sprint_OnHoldDuringTestAddsNoSecondExit()
+    {
+        var result = Run(Item(S2),
+            R(1, "Coding", U(2026, 1, 5), S1),
+            R(2, "Awaiting Test", U(2026, 1, 20), S1),
+            R(3, "Paused", U(2026, 2, 3), S2),
+            R(4, "Awaiting Test", U(2026, 2, 10), S2));
+        Assert.Equal(S1, result.Sprint!.IterationId);
+        Assert.Equal(U(2026, 1, 20), result.DevFinishedUtc);
+    }
+
+    [Fact]
     public void Sprint_IgnoresSprintChangedInTheExitSave()
     {
         var result = Run(Item(S2),

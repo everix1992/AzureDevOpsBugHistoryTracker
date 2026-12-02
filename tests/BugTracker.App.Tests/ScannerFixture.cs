@@ -27,6 +27,7 @@ public sealed class ScannerFixture : IDisposable
     public const string AwaitingTest = "Awaiting Test";
     public const string Closed = "Closed";
     public const string Removed = "Removed";
+    public const string Paused = "Paused";
     public const string Project = "Demo";
 
     private const string LongAgo = "2025-01-01";
@@ -237,6 +238,7 @@ public sealed class ScannerFixture : IDisposable
             [AwaitingTest] = StateCategory.Resolved,
             [Closed] = StateCategory.Closed,
             [Removed] = StateCategory.Ignored,
+            [Paused] = StateCategory.OnHold,
         };
         return new TrackerSettings
         {

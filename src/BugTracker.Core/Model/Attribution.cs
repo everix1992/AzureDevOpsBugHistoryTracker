@@ -1,6 +1,6 @@
 namespace BugTracker.Core.Model;
 
-public enum StateCategory { New, InDevelopment, Resolved, Closed, Ignored }
+public enum StateCategory { New, InDevelopment, Resolved, Closed, Ignored, OnHold }
 public enum AttributionStatus { Attributed, NeedsReview, NoDeveloperCause, OutOfScope }
 public enum AttributionMethod { Rule, Review }
 public enum ReviewReason { NoRelatedStory, SeveralCandidates, NoDeveloperFound, ReviewOutdated }

@@ -132,6 +132,7 @@ describe('SetupPage', () => {
       for (const state of states) {
         const select = await screen.findByRole('combobox', { name: `${type}: ${state.name}` })
         expect(within(select).getByRole('option', { name: 'In development' })).toBeInTheDocument()
+        expect(within(select).getByRole('option', { name: 'On hold' })).toHaveAttribute('value', 'OnHold')
       }
     }
     expect(screen.getAllByRole('combobox')).toHaveLength(5)

@@ -35,6 +35,10 @@ public class ScopeRulesTests
         => AssertInScope(Run(new SnapshotBuilder().Bug(500, created: "2026-01-01")));
 
     [Fact]
+    public void Scope_CurrentlyOnHold_IsIn()
+        => AssertInScope(Run(new SnapshotBuilder().Bug(500, state: Paused)));
+
+    [Fact]
     public void Scope_NotADefectReason_IsOut()
         => AssertOutOfScope(Run(new SnapshotBuilder()
                 .Bug(500, state: Closed, reason: "Duplicate")

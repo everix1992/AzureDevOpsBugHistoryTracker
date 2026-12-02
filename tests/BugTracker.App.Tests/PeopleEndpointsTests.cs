@@ -65,6 +65,30 @@ public sealed class PeopleEndpointsTests
     }
 
     [Fact]
+    public async Task People_CountsOnHoldDuringDevelopmentAsSeenInDevelopment()
+    {
+        await using var app = await TestApp.CreateAsync(configured: true);
+        await app.Store.UpsertPeopleAsync([(BaKey, "Analyst A")]);
+        await app.Store.UpsertWorkItemsAsync([Story(100, Paused), Story(101, Paused)], []);
+        await app.Store.ReplaceRevisionsAsync(100,
+        [
+            new Revision(100, 1, DateTime.UtcNow, Coding, null, null, "", null),
+            new Revision(100, 2, DateTime.UtcNow, Paused, BaKey, null, "", null),
+        ]);
+        await app.Store.ReplaceRevisionsAsync(101,
+        [
+            new Revision(101, 1, DateTime.UtcNow, New, null, null, "", null),
+            new Revision(101, 2, DateTime.UtcNow, Paused, DevB, null, "", null),
+        ]);
+
+        var people = (await app.Client.GetFromJsonAsync<JsonElement>("/api/people")).EnumerateArray()
+            .ToDictionary(p => p.GetProperty("key").GetString()!, p => p.GetProperty("seenInDevelopment").GetBoolean());
+
+        Assert.True(people[BaKey]);
+        Assert.False(people[DevB]);
+    }
+
+    [Fact]
     public async Task PutPerson_UpdatesFlags_AndReRuns()
     {
         await using var app = await TestApp.CreateAsync(configured: true);

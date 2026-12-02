@@ -18,6 +18,7 @@ const CATEGORIES: { value: StateCategory; label: string }[] = [
   { value: 'InDevelopment', label: 'In development' },
   { value: 'Resolved', label: 'Resolved' },
   { value: 'Closed', label: 'Closed' },
+  { value: 'OnHold', label: 'On hold' },
   { value: 'Ignored', label: 'Ignored' },
 ]
 
@@ -48,6 +49,10 @@ export default function StateMappingEditor({ rows, mapping, onChange }: Props) {
         <div>
           <dt>Resolved</dt>
           <dd>Past development: in QA, UAT or waiting to deploy.</dd>
+        </div>
+        <div>
+          <dt>On hold</dt>
+          <dd>Paused. Counts as whatever the item was in before, so a pause during development is still development.</dd>
         </div>
         <div>
           <dt>Ignored</dt>

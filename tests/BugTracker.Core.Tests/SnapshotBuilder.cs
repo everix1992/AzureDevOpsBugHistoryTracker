@@ -19,6 +19,7 @@ public sealed class SnapshotBuilder
     public const string AwaitingTest = "Awaiting Test";
     public const string Closed = "Closed";
     public const string Discarded = "Discarded";
+    public const string Paused = "Paused";
 
     private const string Project = "Demo";
     private const string DefaultCreated = "2026-01-01";
@@ -177,6 +178,7 @@ public sealed class SnapshotBuilder
             [AwaitingTest] = StateCategory.Resolved,
             [Closed] = StateCategory.Closed,
             [Discarded] = StateCategory.Ignored,
+            [Paused] = StateCategory.OnHold,
         };
         return new TrackerSettings
         {

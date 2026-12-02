@@ -8,7 +8,7 @@ export type IsoDateTime = string
 
 // BugTracker.Core.Model
 
-export type StateCategory = 'New' | 'InDevelopment' | 'Resolved' | 'Closed' | 'Ignored'
+export type StateCategory = 'New' | 'InDevelopment' | 'Resolved' | 'Closed' | 'Ignored' | 'OnHold'
 export type AttributionStatus = 'Attributed' | 'NeedsReview' | 'NoDeveloperCause' | 'OutOfScope'
 export type AttributionMethod = 'Rule' | 'Review'
 export type ReviewReason = 'NoRelatedStory' | 'SeveralCandidates' | 'NoDeveloperFound' | 'ReviewOutdated'

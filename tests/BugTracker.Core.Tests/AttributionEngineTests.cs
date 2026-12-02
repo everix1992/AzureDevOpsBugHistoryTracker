@@ -49,6 +49,26 @@ public class AttributionEngineTests
     }
 
     [Fact]
+    public void StoryOnHoldBeforeTest_CountsTheHolderAndTheSprintItLeftDevelopment()
+    {
+        var a = Run(Builder().Developers("dev-a", "dev-b")
+            .Story(100, parent: 10, created: "2026-01-05")
+            .Revision(100, Coding, "dev-a", "2026-01-10", sprint: 1)
+            .Revision(100, Paused, "dev-b", "2026-01-25", sprint: 1)
+            .Revision(100, Paused, "dev-b", "2026-02-03", sprint: 2)
+            .Revision(100, AwaitingTest, "dev-b", "2026-02-12", sprint: 2)
+            .Revision(100, AwaitingTest, "qa-a", "2026-03-02", sprint: 3)
+            .Bug(500, parent: 10, created: "2026-03-05", related: [100]));
+
+        Assert.Equal(AttributionStatus.Attributed, a.Status);
+        Assert.Equivalent(new[]
+        {
+            new AttributionShare(500, 100, "dev-a", 2, 0.5, LagDays: 21),
+            new AttributionShare(500, 100, "dev-b", 2, 0.5, LagDays: 21),
+        }, a.Shares);
+    }
+
+    [Fact]
     public void StoryWithTwoDevelopers_SplitsHalfEach()
     {
         var a = Run(Builder().Developers("dev-a", "dev-b")
