@@ -41,7 +41,8 @@ export default function ReviewPage() {
   const [total, setTotalState] = useState(0)
   const [sampleSize, setSampleSize] = useState(0)
   const [selectedId, setSelectedState] = useState<number | null>(null)
-  // Bumped after each save so the panel reloads even when the same bug stays selected.
+  // Bumped when a save answers while its bug is still selected, so that panel reloads. A bug selected while the save
+  // was in flight keeps its panel, and with it the owner's unsaved ticks.
   const [panelVersion, setPanelVersion] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
   const [listError, setListError] = useState<string | null>(null)
@@ -239,7 +240,7 @@ export default function ReviewPage() {
 
   function onSaved(forQueue: number, bugId: number, row: ReviewRow) {
     if (forQueue !== queueRef.current) return
-    setPanelVersion((v) => v + 1)
+    if (selectedRef.current === bugId) setPanelVersion((v) => v + 1)
     setNotice(`Saved #${bugId}.`)
     const before = rowsRef.current ?? []
     const stillListed =

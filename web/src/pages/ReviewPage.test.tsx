@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type {
@@ -141,16 +141,37 @@ const queue = () => screen.getByRole('region', { name: 'Queue' })
 const putBodies = (api: ReturnType<typeof fakeApi>, id: number) =>
   api.callsTo('PUT', `/api/review/${id}`).map((c) => c.body as ReviewRequest)
 
-/** Holds every PUT until `release` is called, so a test can act while a save is in flight. */
+/**
+ * Holds every PUT until `settle` is called, so a test can act while a save is in flight. `handled` resolves once
+ * the page has finished with the answer: the body is read, then everything after it (the client, the panel's save
+ * handler, the page's callbacks) runs as microtasks, which all drain before the macrotask that resolves `handled`.
+ * Awaiting it inside `act` lets a test check what the answer did, or did not do, without guessing a delay.
+ */
 function holdSaves(api: ReturnType<typeof fakeApi>) {
   let release!: () => void
   const gate = new Promise<void>((resolve) => (release = resolve))
+  let markHandled!: () => void
+  const handled = new Promise<void>((resolve) => (markHandled = resolve))
   const inner = api.fetchMock
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (init?.method === 'PUT') await gate
-    return inner(input, init)
+    if (init?.method !== 'PUT') return inner(input, init)
+    await gate
+    const response = await inner(input, init)
+    const readBody = response.text.bind(response)
+    response.text = async () => {
+      const body = await readBody()
+      setTimeout(markHandled, 0)
+      return body
+    }
+    return response
   })
-  return { release }
+  return {
+    /** Releases the held PUT and waits until the page has handled its answer. */
+    settle: async () => {
+      release()
+      await act(() => handled)
+    },
+  }
 }
 
 async function turnOnSpotCheck(user: ReturnType<typeof userEvent.setup>) {
@@ -435,11 +456,13 @@ describe('ReviewPage', () => {
     await screen.findByRole('checkbox', { name: /#100/ })
     await user.click(screen.getByRole('button', { name: 'No developer cause' }))
     await user.click(within(queue()).getByText(/\(503\)/))
-    await screen.findByRole('heading', { name: /\(503\)/ })
-    held.release()
+    await user.click(await screen.findByRole('checkbox', { name: /#130/ }))
+    await held.settle()
 
-    await waitFor(() => expect(within(queue()).queryByText(/\(501\)/)).not.toBeInTheDocument())
+    expect(within(queue()).queryByText(/\(501\)/)).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: /\(503\)/ })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: /#130/ })).toBeChecked()
+    expect(api.callsTo('GET', '/api/review/503')).toHaveLength(1)
     expect(api.callsTo('GET', '/api/review/502')).toHaveLength(0)
   })
 
@@ -453,10 +476,8 @@ describe('ReviewPage', () => {
     await user.click(screen.getByRole('button', { name: 'No developer cause' }))
     await user.click(screen.getByRole('switch', { name: 'Spot-check' }))
     await screen.findByRole('heading', { name: /\(601\)/ })
-    held.release()
-    await waitFor(() => expect(api.callsTo('PUT', '/api/review/501')).toHaveLength(1))
-    // The save's answer arrives after the switch; give it a turn to be (wrongly) applied.
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await held.settle()
+    expect(api.callsTo('PUT', '/api/review/501')).toHaveLength(1)
 
     expect(queue().textContent).toMatch(/\(601\)[\s\S]*\(602\)/)
     expect(queue().textContent).not.toMatch(/\(50[12]\)/)
@@ -474,10 +495,8 @@ describe('ReviewPage', () => {
     await user.click(screen.getByRole('button', { name: 'No developer cause' }))
     await user.click(screen.getByRole('switch', { name: 'Spot-check' }))
     await screen.findByRole('heading', { name: /\(501\)/ })
-    held.release()
-    await waitFor(() => expect(api.callsTo('PUT', '/api/review/601')).toHaveLength(1))
-    // The save's answer arrives after the switch; give it a turn to be (wrongly) applied.
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await held.settle()
+    expect(api.callsTo('PUT', '/api/review/601')).toHaveLength(1)
 
     expect(queue().textContent).toMatch(/\(501\)[\s\S]*\(502\)/)
     expect(queue().textContent).not.toMatch(/\(60[12]\)/)
