@@ -338,6 +338,7 @@ public sealed class SettingsEndpointsTests
     {
         await using var app = await NewAppAsync(configured: true);
         await ScanAttributedBugAsync(app);
+        app.Fixture.Ado.FailWith = new AdoRequestException("scans are disabled in this test");
 
         var response = await PutAsync(app, app.Fixture.Settings with { ExcludedAncestorIds = [10] });
 
@@ -425,6 +426,29 @@ public sealed class SettingsEndpointsTests
         Assert.Equal("Other", body.GetProperty("kind").GetString());
         Assert.False(string.IsNullOrEmpty(body.GetProperty("error").GetString()));
         Assert.DoesNotContain(Pat, body.GetRawText());
+    }
+
+    [Fact]
+    public async Task States_AreListedBeforeAnyAreMapped()
+    {
+        await using var app = await NewAppAsync(configured: false);
+        await app.Store.SaveSettingsAsync(app.Fixture.Settings with { States = new() });
+        app.Credentials.WritePat(Pat);
+        app.Fixture.Ado.States[BugType] = [New, Closed];
+        app.Fixture.Ado.States[StoryType] = [New];
+
+        var response = await app.Client.GetAsync("/api/ado/states");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(2, (await BodyAsync(response)).GetArrayLength());
+    }
+
+    [Fact]
+    public async Task States_Returns409_WithoutUrlOrPat()
+    {
+        await using var app = await NewAppAsync(configured: false);
+
+        Assert.Equal(HttpStatusCode.Conflict, (await app.Client.GetAsync("/api/ado/states")).StatusCode);
     }
 
     [Fact]

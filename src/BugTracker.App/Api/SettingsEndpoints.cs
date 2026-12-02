@@ -170,8 +170,8 @@ public static class SettingsEndpoints
         IAdoClientFactory factory, CancellationToken ct)
     {
         var settings = await store.GetSettingsAsync();
-        if (!ScanCoordinator.IsConfigured(settings, credentials))
-            return Results.Conflict(new { error = "Not configured." });
+        if (!AdoUrl.IsAllowedProjectUrl(settings.ProjectUrl) || !HasPat(credentials))
+            return Results.Conflict(new { error = "A project URL and a token are needed first." });
 
         var snapshot = await store.LoadSnapshotAsync(settings);
         var result = new List<TypeStatesDto>();
