@@ -77,6 +77,17 @@ public sealed class StatusEndpointsTests
     }
 
     [Fact]
+    public async Task Scan_Returns409_WhenNotConfigured()
+    {
+        await using var app = await TestApp.CreateAsync();
+        var response = await app.Client.PostAsync("/api/scan", null);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.False(string.IsNullOrEmpty((await response.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("error").GetString()));
+        Assert.Empty(await app.Store.GetRecentScanRunsAsync(10));
+    }
+
+    [Fact]
     public async Task Scan_Returns409_WhenBusy()
     {
         await using var app = await TestApp.CreateAsync(configured: true);

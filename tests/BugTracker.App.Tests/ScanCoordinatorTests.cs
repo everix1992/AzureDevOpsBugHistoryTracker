@@ -90,6 +90,67 @@ public sealed class ScanCoordinatorTests
     }
 
     [Fact]
+    public async Task Coordinator_CancelQueuedBehindRunningScan_StopsTheBackfill()
+    {
+        await using var app = await AppWithThreeBackfillMonthsAsync();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        app.Factory.BeforeRegularQuery = () =>
+        {
+            entered.TrySetResult();
+            return release.Task;
+        };
+        var cycle = app.Coordinator.RunOnceAsync(default);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var cancel = app.Client.PostAsync("/api/backfill/cancel", null);
+        await Task.Delay(300);
+        release.SetResult();
+        await cycle.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(HttpStatusCode.OK, (await cancel).StatusCode);
+
+        Assert.Equal((1, 0, 0), await CountRunsAsync(app));
+    }
+
+    [Fact]
+    public async Task Scheduler_NextRegularScanIsDueAtCycleStartPlusInterval()
+    {
+        var interval = TimeSpan.FromMinutes(60);
+        var longCycle = TimeSpan.FromMinutes(20);
+        var calls = 0;
+        await using var app = await TestApp.CreateAsync(configured: true, runScheduler: true, beforeStart: a =>
+            a.Factory.BeforeRegularQuery = () =>
+            {
+                if (Interlocked.Increment(ref calls) == 1) a.Fixture.Time.Advance(longCycle);
+                return Task.CompletedTask;
+            });
+        await app.WaitForRunsAsync(1);
+
+        app.Fixture.Time.Advance(interval - longCycle - TimeSpan.FromMinutes(1));
+        await Task.Delay(300);
+        Assert.Single(await app.Store.GetRecentScanRunsAsync(10));
+
+        app.Fixture.Time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(2, (await app.WaitForRunsAsync(2)).Count);
+    }
+
+    [Fact]
+    public async Task Scheduler_RequestDuringTheWaitStartsACycleImmediately()
+    {
+        await using var app = await TestApp.CreateAsync(configured: true, runScheduler: true);
+        await app.WaitForRunsAsync(1);
+
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (!app.Coordinator.TryRequestScan())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The coordinator stayed busy.");
+            await Task.Delay(20);
+        }
+
+        Assert.Equal(2, (await app.WaitForRunsAsync(2)).Count);
+    }
+
+    [Fact]
     public async Task Coordinator_SurvivesFailedScan()
     {
         await using var app = await TestApp.CreateAsync(configured: true);

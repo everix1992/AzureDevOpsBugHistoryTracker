@@ -19,6 +19,7 @@ public sealed class ScanCoordinator(Scanner scanner, TrackerStore store, ICreden
     private readonly object _lock = new();
     private int _stepsRunning;
     private bool _requestPending;
+    private TaskCompletionSource _wake = NewWake();
 
     public event Action<ScanRun>? ScanFinished;
 
@@ -43,8 +44,15 @@ public sealed class ScanCoordinator(Scanner scanner, TrackerStore store, ICreden
             if (_stepsRunning > 0 || _requestPending) return false;
             _requestPending = true;
         }
-        _ = Task.Run(RunRequestedAsync);
+        if (options.RunScheduler) Wake();
+        else _ = Task.Run(RunRequestedAsync);
         return true;
+    }
+
+    /// <summary>Makes the scheduler loop run a cycle now instead of waiting for its next due time.</summary>
+    public void Wake()
+    {
+        lock (_lock) _wake.TrySetResult();
     }
 
     /// <summary>Runs <paramref name="work"/> once no scan or backfill step is running, and keeps them out meanwhile.
@@ -74,15 +82,34 @@ public sealed class ScanCoordinator(Scanner scanner, TrackerStore store, ICreden
 
         while (!ct.IsCancellationRequested)
         {
-            var state = await store.GetScanStateAsync();
-            if (state.BackfillNextMonth is null || state.BackfillCancelled) break;
-            var interval = TimeSpan.FromMinutes((await store.GetSettingsAsync()).ScanIntervalMinutes);
+            var interval = Interval(await store.GetSettingsAsync());
             if (time.GetUtcNow() - cycleStarted >= interval) break;
 
-            var run = await RunStepAsync(c => scanner.RunBackfillMonthAsync(c), ct);
+            // The pending and cancelled checks sit inside the gate so a cancel queued behind the previous step lands first.
+            var run = await RunStepAsync(async c =>
+            {
+                var state = await store.GetScanStateAsync();
+                return state.BackfillNextMonth is null || state.BackfillCancelled
+                    ? null
+                    : await scanner.RunBackfillMonthAsync(c);
+            }, ct);
             if (run is null) break;
             Raise(run);
             if (run.Result != ScanResult.Succeeded) break;
+        }
+    }
+
+    private static TimeSpan Interval(TrackerSettings settings)
+        => TimeSpan.FromMinutes(Math.Clamp(settings.ScanIntervalMinutes, 1, 1440));
+
+    private static TaskCompletionSource NewWake() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private Task ResetWake()
+    {
+        lock (_lock)
+        {
+            if (_wake.Task.IsCompleted) _wake = NewWake();
+            return _wake.Task;
         }
     }
 
@@ -91,13 +118,14 @@ public sealed class ScanCoordinator(Scanner scanner, TrackerStore store, ICreden
         if (!options.RunScheduler) return;
         while (!stoppingToken.IsCancellationRequested)
         {
+            var wake = ResetWake();
+            var cycleStarted = time.GetUtcNow();
             var wait = NotConfiguredPoll;
             try
             {
                 await RunOnceAsync(stoppingToken);
                 var settings = await store.GetSettingsAsync();
-                if (IsConfigured(settings, credentials))
-                    wait = TimeSpan.FromMinutes(Math.Max(1, settings.ScanIntervalMinutes));
+                if (IsConfigured(settings, credentials)) wait = cycleStarted + Interval(settings) - time.GetUtcNow();
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -107,15 +135,14 @@ public sealed class ScanCoordinator(Scanner scanner, TrackerStore store, ICreden
             {
                 log.LogError(e, "Scan cycle failed");
             }
+            finally
+            {
+                lock (_lock) _requestPending = false;
+            }
 
-            try
-            {
-                await Task.Delay(wait, time, stoppingToken);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
+            using var stopDelay = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            await Task.WhenAny(Task.Delay(wait < TimeSpan.Zero ? TimeSpan.Zero : wait, time, stopDelay.Token), wake);
+            stopDelay.Cancel();
         }
     }
 

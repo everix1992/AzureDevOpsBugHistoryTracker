@@ -47,6 +47,23 @@ public sealed class LocalRequestGuardTests
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("HEAD", null)]
+    [InlineData("OPTIONS", null)]
+    [InlineData("PUT", null)]
+    [InlineData("DELETE", null)]
+    [InlineData("POST", "0")]
+    [InlineData("POST", "true")]
+    public async Task Guard_RejectsNonGetWithoutExactHeader(string method, string? value)
+    {
+        await using var app = await TestApp.CreateAsync();
+        using var client = app.Create(withHeader: false);
+        using var request = new HttpRequestMessage(new HttpMethod(method), "/api/scan");
+        if (value is not null) request.Headers.Add("X-BugTracker", value);
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
     [Fact]
     public async Task Guard_AllowsGetWithoutHeader()
     {

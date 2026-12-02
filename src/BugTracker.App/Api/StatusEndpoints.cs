@@ -20,8 +20,12 @@ public static class StatusEndpoints
                 coordinator.IsScanning, lastScan, ToDto(state), await UnmappedStatesAsync(store, settings), demo);
         });
 
-        api.MapPost("/api/scan", (ScanCoordinator coordinator)
-            => coordinator.TryRequestScan() ? Results.Accepted() : Results.Conflict());
+        api.MapPost("/api/scan", async (ScanCoordinator coordinator, TrackerStore store, ICredentialStore credentials) =>
+        {
+            if (!ScanCoordinator.IsConfigured(await store.GetSettingsAsync(), credentials))
+                return Results.Conflict(new { error = "Not configured." });
+            return coordinator.TryRequestScan() ? Results.Accepted() : Results.Conflict(new { error = "A scan is running." });
+        });
 
         api.MapGet("/api/scans", async (TrackerStore store) => await store.GetRecentScanRunsAsync(ScanListLength));
 
@@ -44,6 +48,7 @@ public static class StatusEndpoints
             await store.SaveScanStateAsync(next);
             return next;
         }, ct);
+        if (!cancelled) coordinator.Wake();
         return Results.Ok(ToDto(state));
     }
 

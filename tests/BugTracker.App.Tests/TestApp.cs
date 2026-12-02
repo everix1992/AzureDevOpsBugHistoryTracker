@@ -19,7 +19,7 @@ public sealed class TestApp : IAsyncDisposable
     private readonly WebApplication _app;
     private readonly TaskCompletionSource<ScanRun> _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private TestApp(ScannerFixture fixture, ScriptedClientFactory factory)
+    private TestApp(ScannerFixture fixture, ScriptedClientFactory factory, bool runScheduler)
     {
         Fixture = fixture;
         Factory = factory;
@@ -27,7 +27,7 @@ public sealed class TestApp : IAsyncDisposable
         _app = AppHost.Build(new AppOptions
         {
             DataDirectory = _dir,
-            RunScheduler = false,
+            RunScheduler = runScheduler,
             CredentialStore = Credentials,
             AdoClientFactory = factory,
             TimeProvider = fixture.Time,
@@ -36,13 +36,17 @@ public sealed class TestApp : IAsyncDisposable
         Coordinator.ScanFinished += run => _finished.TrySetResult(run);
     }
 
-    public static async Task<TestApp> CreateAsync(bool configured = false)
+    /// <summary>The app is configured and scripted before it starts, because a scheduler loop runs a cycle as soon as it
+    /// can.</summary>
+    public static async Task<TestApp> CreateAsync(bool configured = false, bool runScheduler = false,
+        Action<TestApp>? beforeStart = null)
     {
         var fixture = await ScannerFixture.CreateAsync();
-        var app = new TestApp(fixture, new ScriptedClientFactory(fixture.Factory));
+        var app = new TestApp(fixture, new ScriptedClientFactory(fixture.Factory), runScheduler);
+        if (configured) await app.ConfigureAsync();
+        beforeStart?.Invoke(app);
         await app._app.StartAsync();
         app.Client = app.Create(withHeader: true);
-        if (configured) await app.ConfigureAsync();
         return app;
     }
 
@@ -70,6 +74,18 @@ public sealed class TestApp : IAsyncDisposable
         await Store.SaveSettingsAsync(Fixture.Settings);
         Credentials.WritePat("test-pat");
         await Store.UpsertPeopleAsync([(ScannerFixture.DevA, "Developer A"), (ScannerFixture.DevB, "Developer B")]);
+    }
+
+    public async Task<IReadOnlyList<ScanRun>> WaitForRunsAsync(int count)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
+        {
+            var runs = await Store.GetRecentScanRunsAsync(100);
+            if (runs.Count >= count) return runs;
+            if (DateTime.UtcNow > deadline) throw new TimeoutException($"Expected {count} scan runs, found {runs.Count}.");
+            await Task.Delay(20);
+        }
     }
 
     public Task ScheduleBackfillAsync(DateOnly from, DateOnly until)
