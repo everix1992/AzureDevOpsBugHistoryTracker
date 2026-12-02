@@ -37,8 +37,9 @@ for needs only the **Work Items (Read)** scope.
 
 - Windows 10 or 11. The app uses Windows Forms for the tray and Windows Credential Manager for the PAT.
 - [.NET 10 SDK](https://dotnet.microsoft.com/download).
-- [Node.js](https://nodejs.org/) 22.22 or later (24 LTS works), with npm. It is needed to build the web UI and run
-  its tests, not to run the app.
+- [Node.js](https://nodejs.org/) with npm: 22.22.2 or later in the 22 line, 24.15.0 or later in the 24 line, or 26
+  or later. The web tests' jsdom needs these versions; the build alone needs 22.12. Node is needed to build and test
+  the web UI, not to run the app.
 - An Azure DevOps Services project (`https://dev.azure.com/{organisation}/{project}` or
   `https://{organisation}.visualstudio.com/{project}`), and a PAT with the Work Items (Read) scope. Azure DevOps
   Server (on-premises) is not supported.
@@ -53,8 +54,9 @@ dotnet publish src/BugTracker.App -c Release
 
 A Release build runs `npm ci` and `npm run build` in `web/` first. `npm ci` runs only when `web/package-lock.json`
 has changed since the last install. The web build goes into `src/BugTracker.App/wwwroot`, and the publish output
-goes to `src/BugTracker.App/bin/Release/net10.0-windows/publish/`. That folder is self-contained apart from the .NET
-10 runtime. Copy it wherever you like and run `BugTracker.App.exe` from there.
+goes to `src/BugTracker.App/bin/Release/net10.0-windows/publish/`. The folder is framework-dependent: it needs the .NET 10, ASP.NET Core 10
+and Windows Desktop 10 runtimes, all of which the .NET 10 SDK installs. Copy it wherever you like and run
+`BugTracker.App.exe` from there.
 
 ### Developing
 

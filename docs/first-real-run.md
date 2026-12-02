@@ -107,9 +107,10 @@ Settings → Tracking and history then says "No history scan is waiting". Then o
 - **If a row failed with "Azure DevOps kept answering 429 Too Many Requests; giving up.":** lower the limit to 30.
   The failed month is retried at the next cycle, not immediately.
 
-Also look at your own usage in Azure DevOps: User settings → **Usage**
-(`https://dev.azure.com/contoso-demo/_usersSettings/usage`). Filter to the time of the history scan and note whether
-any requests were delayed.
+Also watch for Azure DevOps' own signal. When a user's requests are delayed, Azure DevOps sends them an email and
+shows a warning banner on the web, both linking to the usage page. An organisation administrator can also look at
+Organization settings → **Usage**. Filter it to your user, the time of the history scan, and the status **Delayed**
+or **Blocked**. Note whether any requests were delayed.
 
 **Check B: which headers are sent.** Make one ordinary call and list the rate-limit headers:
 
@@ -118,14 +119,20 @@ $r = Invoke-WebRequest -Headers $h -Uri "$env:ADO_ORG/$env:ADO_PROJECT/_apis/wit
 $r.Headers.GetEnumerator() | Where-Object Key -match 'RateLimit|Retry-After' | Format-Table Key, Value
 ```
 
-Microsoft documents these headers: `Retry-After`, `X-RateLimit-Resource`, `X-RateLimit-Delay`, `X-RateLimit-Limit`,
-`X-RateLimit-Remaining` and `X-RateLimit-Reset`. Its documentation describes them as appearing once requests are
-being delayed or are close to the limit, so an ordinary call may show none of them. That is fine. Record what you
-see. If the usage page showed delays during the history scan, record what it says too.
+Microsoft's rate-limit documentation lists these headers:
+
+- `Retry-After`, which can come with an ordinary HTTP 200;
+- `X-RateLimit-Resource`, `X-RateLimit-Delay`, `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+  `X-RateLimit-Reset`, where the limit and remaining values are in TSTUs and the reset is in Unix epoch seconds;
+- `X-RateLimit-Cost`.
+
+It says that all of them except `X-RateLimit-Delay` are sent before requests start being delayed, as usage nears the
+threshold. A light, ordinary call may therefore show none of them. That is fine. Record what you see. If you were
+delayed during the history scan, record what the usage page or the email says too.
 
 - **Expected:** either no rate-limit headers on ordinary calls, or the four the app reads: `Retry-After`,
   `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`. The app expects the reset as Unix seconds.
-- **If the usage page showed delayed requests but the scan log shows no waits:** the app is not seeing the signal.
+- **If Azure DevOps reported delayed requests but the scan log shows no waits:** the app is not seeing the signal.
   Keep the request limit low for now. Then change `RememberThrottleHints` in `src/BugTracker.Ado/AdoHttpClient.cs`
   to read the headers that are actually sent, with a test in `tests/BugTracker.Ado.Tests/AdoHttpClientTests.cs`.
 - **If the limit headers come with different names or units:** make the same change.
@@ -302,7 +309,8 @@ Invoke-RestMethod -Headers $h "$env:ADO_ORG/$env:ADO_PROJECT/_apis/wit/workitemt
 Repeat with your story type, for example `User%20Story`.
 
 - **Expected:** each table lists the same states as the REST call. The page shows no error.
-- **If the page says "Azure DevOps could not be reached":** a type name in Settings → **Work item types** probably
+- **If the page says "The request to Azure DevOps failed. Showing the saved mapping and the states found in stored
+  items.":** a type name in Settings → **Work item types** probably
   does not match the process. A Scrum project uses "Product Backlog Item", not "User Story". Fix the name, save, and
   accept the offered history rescan.
 - **If a warning lists states "on stored items but have no category":** map them. Unmapped states never hide an
