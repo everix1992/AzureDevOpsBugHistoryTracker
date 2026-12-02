@@ -1025,6 +1025,10 @@ textarea {
   color: var(--warn);
 }
 
+.queue__more {
+  padding: 10px 12px;
+}
+
 .queue__loading,
 .queue__done {
   padding: 16px 14px;

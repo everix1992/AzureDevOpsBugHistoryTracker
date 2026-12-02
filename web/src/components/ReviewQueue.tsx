@@ -11,9 +11,21 @@ interface Props {
   blind: boolean
   /** Shown instead of the list when it is empty. */
   empty: ReactNode
+  /** Offered below the list while the server holds more rows than are listed; null hides it. */
+  onLoadMore: (() => void) | null
+  loadingMore: boolean
 }
 
-export default function ReviewQueue({ rows, total, selectedId, onSelect, blind, empty }: Props) {
+export default function ReviewQueue({
+  rows,
+  total,
+  selectedId,
+  onSelect,
+  blind,
+  empty,
+  onLoadMore,
+  loadingMore,
+}: Props) {
   const listRef = useRef<HTMLUListElement>(null)
 
   function onKeyDown(e: KeyboardEvent<HTMLUListElement>) {
@@ -58,6 +70,13 @@ export default function ReviewQueue({ rows, total, selectedId, onSelect, blind, 
           </li>
         ))}
       </ul>
+      {onLoadMore && (
+        <div className="queue__more">
+          <button type="button" className="button button--small" onClick={onLoadMore} disabled={loadingMore}>
+            {loadingMore ? 'Loading…' : 'Load more bugs'}
+          </button>
+        </div>
+      )}
     </>
   )
 }

@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type {
   BlindCandidateDto,
   BlindReviewDetailDto,
@@ -141,6 +141,18 @@ const queue = () => screen.getByRole('region', { name: 'Queue' })
 const putBodies = (api: ReturnType<typeof fakeApi>, id: number) =>
   api.callsTo('PUT', `/api/review/${id}`).map((c) => c.body as ReviewRequest)
 
+/** Holds every PUT until `release` is called, so a test can act while a save is in flight. */
+function holdSaves(api: ReturnType<typeof fakeApi>) {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  const inner = api.fetchMock
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === 'PUT') await gate
+    return inner(input, init)
+  })
+  return { release }
+}
+
 async function turnOnSpotCheck(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByRole('heading', { name: /Checkout total is wrong \(501\)/ })
   await user.click(screen.getByRole('switch', { name: 'Spot-check' }))
@@ -237,7 +249,7 @@ describe('ReviewPage', () => {
     await screen.findByRole('heading', { name: /\(502\)/ })
   })
 
-  it('collapsed siblings and looked-up items count as shown', async () => {
+  it('collapsed siblings are not sent as shown; looked-up items are', async () => {
     const api = fakeApi(
       routes({
         'GET /api/review/501': detail(501, [candidate(100), candidate(200, { source: 'SiblingStory' })]),
@@ -255,7 +267,46 @@ describe('ReviewPage', () => {
     await user.click(screen.getByRole('button', { name: 'No developer cause' }))
 
     await waitFor(() => expect(putBodies(api, 501)).toHaveLength(1))
-    expect(putBodies(api, 501)[0]).toEqual({ outcome: 'NoDeveloperCause', shownItemIds: [100, 200, 4321] })
+    expect(putBodies(api, 501)[0]).toEqual({ outcome: 'NoDeveloperCause', shownItemIds: [100, 4321] })
+    await screen.findByRole('heading', { name: /\(502\)/ })
+  })
+
+  it('siblings count as shown once their group was opened, even if closed again', async () => {
+    const api = fakeApi(
+      routes({
+        'GET /api/review/501': detail(501, [candidate(100), candidate(200, { source: 'SiblingStory' })]),
+        'PUT /api/review/501': savedRow,
+      }),
+    )
+    const user = userEvent.setup()
+    renderPage()
+
+    const toggle = await screen.findByRole('button', { name: /Sibling stories/ })
+    await user.click(toggle)
+    await user.click(toggle)
+    await user.click(screen.getByRole('button', { name: 'No developer cause' }))
+
+    await waitFor(() => expect(putBodies(api, 501)).toHaveLength(1))
+    expect(putBodies(api, 501)[0].shownItemIds).toEqual([100, 200])
+    await screen.findByRole('heading', { name: /\(502\)/ })
+  })
+
+  it('siblings fetched with Load more count as shown', async () => {
+    const api = fakeApi(
+      routes({
+        'POST /api/review/501/siblings': detail(501, [candidate(100), candidate(101), candidate(200, { source: 'SiblingStory' })]),
+        'PUT /api/review/501': savedRow,
+      }),
+    )
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(await screen.findByRole('button', { name: 'Load more candidates' }))
+    await screen.findByRole('checkbox', { name: /#200/ })
+    await user.click(screen.getByRole('button', { name: 'No developer cause' }))
+
+    await waitFor(() => expect(putBodies(api, 501)).toHaveLength(1))
+    expect(putBodies(api, 501)[0].shownItemIds).toEqual([100, 101, 200])
     await screen.findByRole('heading', { name: /\(502\)/ })
   })
 
@@ -342,6 +393,95 @@ describe('ReviewPage', () => {
     expect(await screen.findByRole('heading', { name: /\(502\)/ })).toBeInTheDocument()
     expect(api.callsTo('GET', '/api/review')).toHaveLength(2)
     expect(screen.queryByText('Nothing to review')).not.toBeInTheDocument()
+  })
+
+  it('when only deferred or visited bugs remain, the next page of the queue is fetched', async () => {
+    const api = fakeApi(
+      routes({
+        'GET /api/review': (call) => ({
+          body: call.url.includes('skip=2') ? { total: 3, items: [bug(503)] } : { total: 3, items: [bug(501), bug(502)] },
+        }),
+        'GET /api/review/503': detail(503, [candidate(130)]),
+        'PUT /api/review/501': () => ({ body: bug(501, { deferred: true }) }),
+        'PUT /api/review/502': () => ({ body: bug(502, { deferred: true }) }),
+      }),
+    )
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByRole('checkbox', { name: /#100/ })
+    await user.click(screen.getByRole('button', { name: 'Defer' }))
+    await screen.findByRole('checkbox', { name: /#110/ })
+    await user.click(screen.getByRole('button', { name: 'Defer' }))
+
+    expect(await screen.findByRole('heading', { name: /\(503\)/ })).toBeInTheDocument()
+    expect(api.callsTo('GET', '/api/review').at(-1)?.url).toBe('/api/review?status=NeedsReview&skip=2')
+    expect(within(queue()).getByText(/\(501\)/)).toBeInTheDocument()
+    expect(within(queue()).getByText(/\(503\)/)).toBeInTheDocument()
+  })
+
+  it('selecting another bug while a save is in flight keeps that selection', async () => {
+    const api = fakeApi(
+      routes({
+        'GET /api/review': list([bug(501), bug(502), bug(503)]),
+        'GET /api/review/503': detail(503, [candidate(130)]),
+        'PUT /api/review/501': savedRow,
+      }),
+    )
+    const held = holdSaves(api)
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByRole('checkbox', { name: /#100/ })
+    await user.click(screen.getByRole('button', { name: 'No developer cause' }))
+    await user.click(within(queue()).getByText(/\(503\)/))
+    await screen.findByRole('heading', { name: /\(503\)/ })
+    held.release()
+
+    await waitFor(() => expect(within(queue()).queryByText(/\(501\)/)).not.toBeInTheDocument())
+    expect(screen.getByRole('heading', { name: /\(503\)/ })).toBeInTheDocument()
+    expect(api.callsTo('GET', '/api/review/502')).toHaveLength(0)
+  })
+
+  it('switching to spot-check while a save is in flight keeps normal rows out of the sample', async () => {
+    const api = fakeApi(routes({ 'PUT /api/review/501': savedRow }))
+    const held = holdSaves(api)
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByRole('checkbox', { name: /#100/ })
+    await user.click(screen.getByRole('button', { name: 'No developer cause' }))
+    await user.click(screen.getByRole('switch', { name: 'Spot-check' }))
+    await screen.findByRole('heading', { name: /\(601\)/ })
+    held.release()
+    await waitFor(() => expect(api.callsTo('PUT', '/api/review/501')).toHaveLength(1))
+    // The save's answer arrives after the switch; give it a turn to be (wrongly) applied.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(queue().textContent).toMatch(/\(601\)[\s\S]*\(602\)/)
+    expect(queue().textContent).not.toMatch(/\(50[12]\)/)
+    expect(screen.getByRole('heading', { name: /\(601\)/ })).toBeInTheDocument()
+  })
+
+  it('switching spot-check off while a save is in flight keeps sample rows out of the normal queue', async () => {
+    const api = fakeApi(routes({ 'PUT /api/review/601': savedRow }))
+    const held = holdSaves(api)
+    const user = userEvent.setup()
+    renderPage()
+    await turnOnSpotCheck(user)
+
+    await screen.findByRole('checkbox', { name: /#100/ })
+    await user.click(screen.getByRole('button', { name: 'No developer cause' }))
+    await user.click(screen.getByRole('switch', { name: 'Spot-check' }))
+    await screen.findByRole('heading', { name: /\(501\)/ })
+    held.release()
+    await waitFor(() => expect(api.callsTo('PUT', '/api/review/601')).toHaveLength(1))
+    // The save's answer arrives after the switch; give it a turn to be (wrongly) applied.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(queue().textContent).toMatch(/\(501\)[\s\S]*\(502\)/)
+    expect(queue().textContent).not.toMatch(/\(60[12]\)/)
+    expect(screen.getByRole('heading', { name: /\(501\)/ })).toBeInTheDocument()
   })
 
   it('the found-sprint filter is sent', async () => {
@@ -453,6 +593,32 @@ describe('ReviewPage', () => {
 
     expect(await screen.findByRole('heading', { name: /\(602\)/ })).toBeInTheDocument()
     expect(api.calls.filter((c) => c.method === 'PUT')).toHaveLength(0)
+  })
+
+  it('skipping the last unsettled sampled bug finishes the sample', async () => {
+    const api = fakeApi(routes({ 'POST /api/review/spotcheck': [sampledBug(601)] }))
+    const user = userEvent.setup()
+    renderPage()
+    await turnOnSpotCheck(user)
+
+    await user.click(await screen.findByRole('button', { name: 'Skip' }))
+
+    expect(await screen.findByText('This sample is done')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Draw another sample' })).toBeInTheDocument()
+    expect(api.calls.filter((c) => c.method === 'PUT')).toHaveLength(0)
+  })
+
+  it('a skipped bug is not offered again after the others are settled', async () => {
+    fakeApi(routes({ 'PUT /api/review/602': savedRow }))
+    const user = userEvent.setup()
+    renderPage()
+    await turnOnSpotCheck(user)
+
+    await user.click(await screen.findByRole('button', { name: 'Skip' }))
+    await screen.findByRole('heading', { name: /\(602\)/ })
+    await user.click(await screen.findByRole('button', { name: 'No developer cause' }))
+
+    expect(await screen.findByText('This sample is done')).toBeInTheDocument()
   })
 
   it('spot-check stale answer is explained', async () => {

@@ -87,6 +87,8 @@ export default function BugReviewPanel({ bugId, blind, developers, onSaved, onSt
   const [choices, setChoices] = useState<Choices>(new Map())
   const [siblingsOpen, setSiblingsOpen] = useState(false)
   const [siblingsTried, setSiblingsTried] = useState(false)
+  // Sibling rows count as shown only once their group has been opened during this visit (Load more opens it).
+  const [siblingsSeen, setSiblingsSeen] = useState(false)
   const [loadingSiblings, setLoadingSiblings] = useState(false)
   const [siblingsMessage, setSiblingsMessage] = useState<string | null>(null)
   const [lookupId, setLookupId] = useState('')
@@ -151,6 +153,7 @@ export default function BugReviewPanel({ bugId, blind, developers, onSaved, onSt
       })
       setSiblingsTried(true)
       setSiblingsOpen(true)
+      setSiblingsSeen(true)
       if (!fresh.some((c) => c.origin?.source === 'SiblingStory'))
         setSiblingsMessage('No sibling story was finished before this bug was created.')
     } catch (e) {
@@ -190,7 +193,9 @@ export default function BugReviewPanel({ bugId, blind, developers, onSaved, onSt
     const body: ReviewRequest = { outcome }
     if (outcome === 'Attribute')
       body.choices = chosen.map((c) => ({ itemId: c.itemId, developerKey: choices.get(c.itemId) ?? null }))
-    body.shownItemIds = candidates.map((c) => c.itemId)
+    body.shownItemIds = candidates
+      .filter((c) => c.origin?.source !== 'SiblingStory' || siblingsSeen)
+      .map((c) => c.itemId)
     if (blind) body.spotCheck = true
     setSaving(true)
     setSaveError(null)
@@ -289,7 +294,10 @@ export default function BugReviewPanel({ bugId, blind, developers, onSaved, onSt
           choices={choices}
           developers={developers}
           siblingsOpen={siblingsOpen}
-          onToggleSiblings={() => setSiblingsOpen((open) => !open)}
+          onToggleSiblings={() => {
+            setSiblingsOpen((open) => !open)
+            setSiblingsSeen(true)
+          }}
           onLoadSiblings={blind || hasSiblings || siblingsTried ? null : () => void fetchSiblings()}
           loadingSiblings={loadingSiblings}
           siblingsMessage={siblingsMessage}
