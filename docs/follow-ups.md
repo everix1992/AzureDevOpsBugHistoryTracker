@@ -13,13 +13,15 @@ These are smaller findings from the milestone 1 code reviews. Each was judged sa
 - **The same project in two URL forms gets two keys.** `https://{org}.visualstudio.com/{project}` and `https://dev.azure.com/{org}/{project}` normalise differently, so switching between them offers the destructive reset.
 - **`hadData` counts only work items.** A configured project whose scans found no bugs keeps its scan state (watermark, history-scan cursor) when the project URL changes, and a reset is refused.
 - **A reset also deletes notes and people.** Decide whether those should survive a project change.
-- **Choosing which iterations count.** Found on the first real run: every dated leaf iteration under the root is a
-  sprint, including ones that should not count, such as a dated one-off event iteration. The sprint lists and charts
-  also show sprints from before the tracking start, which hold no tracked bugs. Not yet designed. One option is a list
-  of excluded iteration ids in settings. An excluded iteration would stop being a sprint, so its items would fall back
-  to the sprint whose dates contain the moment (spec 6.4) instead of getting their own column. The other option is to
-  hide sprints that end before the tracking start from the From/To lists and charts by default. Decide whether
-  pre-tracking sprints are ever useful before building either.
+- **Hide pre-tracking sprints from the From/To lists.** The charts and comparison table already skip sprints that
+  start before the tracking start date, but the metrics filter lists still offer them. Their counts are always
+  incomplete, so the lists should match the charts. Small.
+- **One-off dated iterations (for example a short event iteration) count as sprints.** Found on the first real run.
+  The one seen does not overlap a regular sprint, so it gets its own short column on the trend rather than
+  capturing another sprint's work. Wait until real metrics show whether that column misleads, for example a
+  near-zero point that drags the rolling average. If it does, add a settings list of excluded iteration ids: an
+  excluded iteration stops being a sprint, and with no other sprint covering its dates, its work moves to the
+  "No sprint" total instead of being dropped. Still open: whether bugs caused by such work should count at all.
 - **Related bugs are visible in spot-check mode.** The blind view could reveal which candidate came from a link.
 
 ## Scanning and data
