@@ -213,8 +213,9 @@ public static class ReviewEndpoints
             await store.SaveReviewAsync(new ReviewDecision(bugId, body.Outcome, choices,
                 time.GetUtcNow().UtcDateTime, JsonSerializer.Serialize(facts, SnapshotJson), sample?.Rule,
                 sample?.PickItemId));
-            await scanner.RecomputeAsync(c);
+            // Before the recompute: if it fails, the decision is already logged, and a retry must not log it again.
             if (sample is not null) await store.DeleteSpotCheckSampleAsync(bugId);
+            await scanner.RecomputeAsync(c);
             return Results.Ok((await View.LoadAsync(store)).Row(bugId, false));
         }, ct);
 

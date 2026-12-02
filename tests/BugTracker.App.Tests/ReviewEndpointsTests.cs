@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BugTracker.Core.Model;
+using BugTracker.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using static BugTracker.App.Tests.ScannerFixture;
 
@@ -536,6 +538,30 @@ public sealed class ReviewEndpointsTests
         var stat = Assert.Single((await GetAsync(app, "/api/review/spotcheck/stats")).EnumerateArray());
         Assert.Equal(1, stat.GetProperty("checked").GetInt32());
         Assert.Equal(0, stat.GetProperty("agreed").GetInt32());
+    }
+
+    [Fact]
+    public async Task SpotCheck_Put_FailedRecompute_IsNotCountedTwice()
+    {
+        await using var app = await NewAppAsync();
+        await AddRuleBugAsync(app);
+        await JsonOfAsync(await SampleAsync(app));
+        var db = app.Services.GetRequiredService<IDbContextFactory<TrackerDbContext>>();
+        await using (var context = await db.CreateDbContextAsync())
+            await context.Database.ExecuteSqlRawAsync(
+                "CREATE TRIGGER fail_attributions BEFORE INSERT ON Attributions BEGIN SELECT RAISE(ABORT, 'recompute fails'); END;");
+
+        // The test server hands the endpoint's exception to the caller rather than answering 500.
+        await Assert.ThrowsAsync<DbUpdateException>(
+            () => PutAsync(app, 500, "Attribute", [Choice(100)], [100], spotCheck: true));
+        await using (var context = await db.CreateDbContextAsync())
+            await context.Database.ExecuteSqlRawAsync("DROP TRIGGER fail_attributions;");
+
+        var retry = await PutAsync(app, 500, "Attribute", [Choice(100)], [100], spotCheck: true);
+
+        Assert.Equal(HttpStatusCode.Conflict, retry.StatusCode);
+        Assert.Single(await app.Store.GetReviewLogAsync());
+        Assert.Null(await app.Store.GetSpotCheckSampleAsync(500));
     }
 
     [Fact]
