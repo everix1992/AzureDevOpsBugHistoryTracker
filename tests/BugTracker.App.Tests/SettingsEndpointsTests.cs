@@ -14,6 +14,7 @@ public sealed class SettingsEndpointsTests
 {
     private const string Pat = "secret-token";
     private const string OtherUrl = "https://dev.azure.com/other-org/Demo";
+    private const string TeamUrl = "https://dev.azure.com/demo-org/Demo/Demo%20Team";
 
     private static readonly DateTimeOffset Dec1 = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
     private static readonly DateOnly Dec1Date = new(2026, 12, 1);
@@ -178,10 +179,72 @@ public sealed class SettingsEndpointsTests
     }
 
     [Fact]
+    public async Task Put_TeamUrl_IsRefused()
+    {
+        await using var app = await NewAppAsync(configured: true, failScans: true);
+
+        var response = await PutAsync(app, app.Fixture.Settings with { ProjectUrl = TeamUrl });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("https://dev.azure.com/{organisation}/{project}", (await BodyAsync(response)).GetProperty("error").GetString());
+        Assert.Equal(app.Fixture.Settings.ProjectUrl, (await app.Store.GetSettingsAsync()).ProjectUrl);
+    }
+
+    [Theory]
+    [InlineData("https://dev.azure.com/demo-org/Demo/", "https://dev.azure.com/demo-org/Demo")]
+    [InlineData("https://dev.azure.com/Demo-Org/demo", "https://dev.azure.com/Demo-Org/demo")]
+    [InlineData("https://dev.azure.com/demo-org/Demo/_workitems/edit/500", "https://dev.azure.com/demo-org/Demo")]
+    public async Task Put_SameProjectWrittenDifferently_KeepsDataWithoutReset(string url, string stored)
+    {
+        await using var app = await NewAppAsync(configured: true);
+        await ScanAttributedBugAsync(app);
+        await app.Store.SaveReviewAsync(new ReviewDecision(500, ReviewOutcome.Defer, [], DateTime.UtcNow, "[]"));
+        app.Fixture.Ado.FailWith = new AdoRequestException("scans are disabled in this test");
+
+        var response = await PutAsync(app, app.Fixture.Settings with { ProjectUrl = url });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(stored, (await app.Store.GetSettingsAsync()).ProjectUrl);
+        Assert.NotEmpty((await app.Store.LoadSnapshotAsync(app.Fixture.Settings)).Items);
+        Assert.Single(await app.Store.GetReviewLogAsync());
+    }
+
+    [Theory]
+    [InlineData("https://dev.azure.com/demo-org/Demo")]
+    [InlineData("https://dev.azure.com/demo-org/Demo/")]
+    public async Task Put_ResetWithUnchangedProject_Is400_AndDeletesNothing(string url)
+    {
+        await using var app = await NewAppAsync(configured: true);
+        await ScanAttributedBugAsync(app);
+        await app.Store.SaveReviewAsync(new ReviewDecision(500, ReviewOutcome.Defer, [], DateTime.UtcNow, "[]"));
+        app.Fixture.Ado.FailWith = new AdoRequestException("scans are disabled in this test");
+
+        var response = await PutAsync(app, app.Fixture.Settings with { ProjectUrl = url }, resetData: true);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.False(string.IsNullOrEmpty((await BodyAsync(response)).GetProperty("error").GetString()));
+        Assert.NotEmpty((await app.Store.LoadSnapshotAsync(app.Fixture.Settings)).Items);
+        Assert.Single(await app.Store.GetReviewLogAsync());
+    }
+
+    [Fact]
+    public async Task Put_ResetWithNoStoredData_Is400()
+    {
+        await using var app = await NewAppAsync(configured: false, failScans: true);
+
+        var response = await PutAsync(app, app.Fixture.Settings with { ProjectUrl = OtherUrl }, Pat, resetData: true);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Null(app.Credentials.ReadPat());
+    }
+
+    [Fact]
     public async Task Reset_InitialisesLikeFirstSetup()
     {
         await using var app = await NewAppAsync(configured: true, failScans: true);
         await app.Store.SaveScanStateAsync(new ScanState(new DateOnly(2026, 11, 1), null, null, false, null));
+        // A reset is only accepted over stored data.
+        await app.Store.UpsertWorkItemsAsync([Item(1, BugType, New)], []);
 
         var response = await PutAsync(app, app.Fixture.Settings with { ProjectUrl = OtherUrl }, resetData: true);
 

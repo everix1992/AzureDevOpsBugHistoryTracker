@@ -406,6 +406,9 @@ public class AdoHttpClientTests
     [InlineData("https://example.test/o/p")]
     [InlineData("https://dev.azure.com.evil.test/o/p")]
     [InlineData("https://dev.azure.com/o")]
+    [InlineData("https://dev.azure.com/o/p/Team")]
+    [InlineData("https://dev.azure.com/o/p/Team/_backlogs")]
+    [InlineData("https://o.visualstudio.com/p/Team")]
     public void Constructor_RejectsDisallowedHosts(string url)
     {
         Assert.Throws<ArgumentException>(() => new AdoHttpClient(new HttpClient(new StubHandler()), url, "pat"));
@@ -414,6 +417,9 @@ public class AdoHttpClientTests
     [Theory]
     [InlineData("https://dev.azure.com/o/p")]
     [InlineData("https://o.visualstudio.com/p")]
+    [InlineData("https://dev.azure.com/o/p/")]
+    [InlineData("https://dev.azure.com/o/p/_workitems/edit/1")]
+    [InlineData("https://o.visualstudio.com/p/_backlogs/backlog/p%20Team/Stories")]
     public void Constructor_AcceptsAllowedHosts(string url)
     {
         _ = new AdoHttpClient(new HttpClient(new StubHandler()), url, "pat");
@@ -423,6 +429,67 @@ public class AdoHttpClientTests
     public void ProjectName_IsLastSegmentDecoded()
     {
         Assert.Equal("My Project", AdoUrl.ProjectName("https://dev.azure.com/o/My%20Project"));
+    }
+
+    [Theory]
+    [InlineData("https://dev.azure.com/o/Demo/_workitems/edit/1", "Demo")]
+    [InlineData("https://dev.azure.com/o/Demo/", "Demo")]
+    [InlineData("https://o.visualstudio.com/Demo/_workitems", "Demo")]
+    public void ProjectName_IsTheProjectSegment(string url, string project)
+    {
+        Assert.Equal(project, AdoUrl.ProjectName(url));
+    }
+
+    [Fact]
+    public async Task PageUrl_RequestsGoToTheProjectAndOrganisation()
+    {
+        var rig = new Rig(projectUrl: "https://dev.azure.com/demo-org/Demo/_workitems/edit/1");
+        rig.Handler.Enqueue(StubHandler.States());
+        rig.Handler.Enqueue(StubHandler.Json("{\"value\":[]}"));
+
+        await rig.Client.GetStatesAsync("Bug", default);
+        await rig.Client.GetWorkItemsAsync([1], default);
+
+        Assert.Equal("https://dev.azure.com/demo-org/Demo/_apis/wit/workitemtypes/Bug/states?api-version=7.1",
+            rig.Handler.Requests[0].Url);
+        Assert.Equal("https://dev.azure.com/demo-org/_apis/wit/workitemsbatch?api-version=7.1", rig.Handler.Requests[1].Url);
+    }
+
+    [Theory]
+    [InlineData("https://dev.azure.com/demo-org/Demo/")]
+    [InlineData("https://Dev.Azure.com/Demo-Org/demo")]
+    [InlineData("https://dev.azure.com/demo-org/Demo/_workitems/edit/1")]
+    public void ProjectKey_IgnoresCaseTrailingSlashAndPages(string url)
+    {
+        Assert.Equal(AdoUrl.ProjectKey("https://dev.azure.com/demo-org/Demo"), AdoUrl.ProjectKey(url));
+    }
+
+    [Theory]
+    [InlineData("https://dev.azure.com/demo-org/Other")]
+    [InlineData("https://dev.azure.com/other-org/Demo")]
+    [InlineData("https://demo-org.visualstudio.com/Demo")]
+    public void ProjectKey_DiffersForAnotherProject(string url)
+    {
+        Assert.NotEqual(AdoUrl.ProjectKey("https://dev.azure.com/demo-org/Demo"), AdoUrl.ProjectKey(url));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not a url")]
+    [InlineData("https://dev.azure.com/o/p/Team")]
+    public void ProjectKey_IsNullForADisallowedUrl(string url)
+    {
+        Assert.Null(AdoUrl.ProjectKey(url));
+    }
+
+    [Theory]
+    [InlineData("https://Dev.Azure.com/Demo-Org/Demo/", "https://dev.azure.com/Demo-Org/Demo")]
+    [InlineData("https://dev.azure.com/demo-org/Demo/_workitems/edit/1", "https://dev.azure.com/demo-org/Demo")]
+    [InlineData("https://demo-org.visualstudio.com/Demo/_backlogs", "https://demo-org.visualstudio.com/Demo")]
+    [InlineData("https://dev.azure.com/demo-org/My%20Project", "https://dev.azure.com/demo-org/My%20Project")]
+    public void Normalize_KeepsOnlySchemeHostOrganisationAndProject(string url, string expected)
+    {
+        Assert.Equal(expected, AdoUrl.Normalize(url));
     }
 
     [Fact]

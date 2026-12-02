@@ -50,9 +50,9 @@ public sealed class Rig
     public List<TimeSpan> Delays { get; } = [];
     public AdoHttpClient Client { get; }
 
-    public Rig(bool delayAdvancesTime = true, int maxRequestsPerMinute = 120)
+    public Rig(bool delayAdvancesTime = true, int maxRequestsPerMinute = 120, string projectUrl = Project)
     {
-        Client = new AdoHttpClient(new HttpClient(Handler), Project, Pat, maxRequestsPerMinute,
+        Client = new AdoHttpClient(new HttpClient(Handler), projectUrl, Pat, maxRequestsPerMinute,
             (t, _) => { Delays.Add(t); if (delayAdvancesTime) Time.Advance(t); return Task.CompletedTask; }, Time);
     }
 }

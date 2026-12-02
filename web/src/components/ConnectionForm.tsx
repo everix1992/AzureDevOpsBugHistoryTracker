@@ -34,7 +34,7 @@ function explain(result: ConnectionTestDto): Outcome {
       return {
         ok: false,
         message:
-          'Use the project address on dev.azure.com, such as https://dev.azure.com/contoso-demo/Demo. An address on {organisation}.visualstudio.com also works.',
+          'Use the project URL itself: https://dev.azure.com/{organisation}/{project}, or https://{organisation}.visualstudio.com/{project}. A team name after the project is not accepted.',
       }
     default:
       return { ok: false, message: `Azure DevOps could not be reached: ${result.error ?? 'no detail was given.'}` }

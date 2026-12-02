@@ -101,6 +101,20 @@ describe('SettingsPage', () => {
     expect(api.callsTo('PUT', '/api/settings')).toHaveLength(1)
   })
 
+  it('editing the project URL while the reset dialog is open closes it', async () => {
+    const api = fakeApi(routes({ 'PUT /api/settings': needsResetThenSaved() }))
+    const user = userEvent.setup()
+    renderSettings()
+
+    await changeProjectAndSave(user)
+    await screen.findByRole('alertdialog')
+    await user.type(screen.getByLabelText('Project URL'), '2')
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(api.callsTo('PUT', '/api/settings')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+  })
+
   it('historical states are marked', async () => {
     fakeApi(routes({
       'POST /api/ado/states': [

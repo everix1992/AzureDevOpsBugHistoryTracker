@@ -59,7 +59,8 @@ public static class SettingsEndpoints
     private static string? Validate(TrackerSettings s)
     {
         if (!AdoUrl.IsAllowedProjectUrl(s.ProjectUrl))
-            return "The project URL must be https://dev.azure.com/{organisation}/{project} or https://{name}.visualstudio.com/{project}.";
+            return "The project URL must be the project's own address, https://dev.azure.com/{organisation}/{project} or "
+                + "https://{name}.visualstudio.com/{project}, with no team name after it.";
         if (s.ScanIntervalMinutes is < MinScanIntervalMinutes or > MaxScanIntervalMinutes)
             return $"The scan interval must be {MinScanIntervalMinutes} to {MaxScanIntervalMinutes} minutes.";
         if (s.MaxRequestsPerMinute is < MinRequestsPerMinute or > MaxRequestsPerMinute)
@@ -78,6 +79,7 @@ public static class SettingsEndpoints
     {
         if (request.Settings is not { } settings) return Results.BadRequest(new { error = "Settings are required." });
         if (Validate(settings) is { } problem) return Results.BadRequest(new { error = problem });
+        settings = settings with { ProjectUrl = AdoUrl.Normalize(settings.ProjectUrl) };
         var reset = request.ResetData == true;
         var pat = string.IsNullOrWhiteSpace(request.Pat) ? null : request.Pat.Trim();
 
@@ -85,7 +87,14 @@ public static class SettingsEndpoints
         {
             var old = await store.GetSettingsAsync();
             var hadData = await store.HasWorkItemsAsync();
-            if (!string.Equals(old.ProjectUrl, settings.ProjectUrl, StringComparison.Ordinal) && hadData && !reset)
+            var projectChanged = AdoUrl.ProjectKey(old.ProjectUrl) != AdoUrl.ProjectKey(settings.ProjectUrl);
+            // A reset deletes the review log, which cannot be fetched again, so it is only done when it is needed.
+            if (reset && !(projectChanged && hadData))
+                return (Results.BadRequest(new
+                {
+                    error = "Stored data is only cleared when the project changes and data is stored.",
+                }), false);
+            if (projectChanged && hadData && !reset)
                 return (Results.Conflict(new
                 {
                     error = "Changing the project URL needs the stored data to be cleared.",

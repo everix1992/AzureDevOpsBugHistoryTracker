@@ -107,6 +107,20 @@ describe('SetupPage', () => {
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
   })
 
+  it('a team URL is explained as needing the project URL', async () => {
+    fakeApi(freshRoutes({
+      'POST /api/connection/test': { ok: false, kind: 'BadUrl', error: 'That is not an allowed project URL.' },
+    }))
+    const user = userEvent.setup()
+    renderSetup()
+
+    await fillConnection(user, `${DEMO_PROJECT_URL}/Demo%20Team`)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('project URL')
+    expect(alert).toHaveTextContent('https://dev.azure.com/{organisation}/{project}')
+  })
+
   it('states step lists states from the API', async () => {
     fakeApi(freshRoutes())
     const user = userEvent.setup()

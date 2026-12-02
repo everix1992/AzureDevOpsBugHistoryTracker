@@ -235,6 +235,8 @@ export default function SettingsPage({ status, refreshStatus }: Props) {
             hasPat={hasPat}
             onChange={(v) => {
               setPat(v.pat)
+              // A confirmed reset applies to the URL the dialog was opened for, never to a later edit.
+              if (v.projectUrl !== draft.projectUrl) setConfirmReset(false)
               edit({ projectUrl: v.projectUrl })
             }}
           />

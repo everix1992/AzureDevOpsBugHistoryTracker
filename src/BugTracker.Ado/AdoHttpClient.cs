@@ -7,33 +7,67 @@ using BugTracker.Core.Model;
 
 namespace BugTracker.Ado;
 
+/// <summary>A project URL is <c>https://dev.azure.com/{organisation}/{project}</c> or
+/// <c>https://{organisation}.visualstudio.com/{project}</c>. A page of the project may follow, starting with a segment
+/// that begins with <c>_</c> (<c>/_workitems/edit/1</c>, <c>/_backlogs/...</c>); it is ignored. Anything else after the
+/// project, such as a team name, is refused, because it would be taken for the project.</summary>
 public static class AdoUrl
 {
-    public static bool IsAllowedProjectUrl(string url)
+    private const string DevAzureHost = "dev.azure.com";
+    private const string VisualStudioSuffix = ".visualstudio.com";
+
+    public static bool IsAllowedProjectUrl(string url) => TryParse(url, out _);
+
+    /// <summary>The project's name, unescaped.</summary>
+    public static string ProjectName(string projectUrl) => Uri.UnescapeDataString(Parse(projectUrl).Project);
+
+    /// <summary>Identifies the project: equal for two URLs of the same project whatever their case, trailing slash or
+    /// page. Null for a URL that is not allowed.</summary>
+    public static string? ProjectKey(string url)
+        => TryParse(url, out var parts)
+            ? string.Join('/', new[] { parts.Root, parts.Organisation, parts.Project }.Where(s => s is not null)
+                .Select(s => Uri.UnescapeDataString(s!).ToLowerInvariant()))
+            : null;
+
+    /// <summary>Scheme, host, organisation and project only, with the host lower-cased and the rest as given.</summary>
+    public static string Normalize(string projectUrl) => Parse(projectUrl).ProjectBase;
+
+    internal static Parts Parse(string projectUrl)
+        => TryParse(projectUrl, out var parts)
+            ? parts
+            : throw new ArgumentException(
+                "Project URL must be https://dev.azure.com/{org}/{project} or https://{name}.visualstudio.com/{project}.",
+                nameof(projectUrl));
+
+    private static bool TryParse(string url, out Parts parts)
     {
+        parts = default;
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
         if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo.Length > 0) return false;
-        var host = uri.Host;
-        var segments = ProjectSegments(uri).Count;
-        if (host == "dev.azure.com") return segments >= 2;
-        return host.EndsWith(".visualstudio.com", StringComparison.Ordinal) && host.Length > ".visualstudio.com".Length && segments >= 1;
-    }
-
-    public static string ProjectName(string projectUrl)
-    {
-        var segments = ProjectSegments(new Uri(projectUrl));
-        return Uri.UnescapeDataString(segments[^1]);
-    }
-
-    internal static List<string> ProjectSegments(Uri uri)
-    {
-        var segments = new List<string>();
-        foreach (var s in uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .TakeWhile(s => !s.StartsWith('_')).ToList();
+        var root = "https://" + uri.Host;
+        if (uri.Host == DevAzureHost)
         {
-            if (s.StartsWith('_')) break;
-            segments.Add(s);
+            if (segments.Count != 2) return false;
+            parts = new Parts(root, segments[0], segments[1]);
+            return true;
         }
-        return segments;
+        if (!uri.Host.EndsWith(VisualStudioSuffix, StringComparison.Ordinal) || uri.Host.Length == VisualStudioSuffix.Length
+            || segments.Count != 1)
+            return false;
+        parts = new Parts(root, null, segments[0]);
+        return true;
+    }
+
+    /// <param name="Root">Scheme and host.</param>
+    /// <param name="Organisation">The organisation segment on dev.azure.com; null on visualstudio.com, whose host
+    /// names it.</param>
+    /// <param name="Project">The project segment, still escaped.</param>
+    internal readonly record struct Parts(string Root, string? Organisation, string Project)
+    {
+        public string OrganisationBase => Organisation is null ? Root : Root + "/" + Organisation;
+        public string ProjectBase => OrganisationBase + "/" + Project;
     }
 }
 
@@ -64,15 +98,11 @@ public sealed class AdoHttpClient : IAdoClient
     public AdoHttpClient(HttpClient http, string projectUrl, string pat, int maxRequestsPerMinute = 120,
                          Func<TimeSpan, CancellationToken, Task>? delay = null, TimeProvider? time = null)
     {
-        if (!AdoUrl.IsAllowedProjectUrl(projectUrl))
-            throw new ArgumentException("Project URL must be https://dev.azure.com/{org}/{project} or https://{name}.visualstudio.com/{project}.", nameof(projectUrl));
+        var parts = AdoUrl.Parse(projectUrl);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxRequestsPerMinute, 1);
 
-        var uri = new Uri(projectUrl);
-        var segments = AdoUrl.ProjectSegments(uri);
-        var root = uri.GetLeftPart(UriPartial.Authority);
-        _project = root + "/" + string.Join('/', segments);
-        _org = root + (segments.Count > 1 ? "/" + string.Join('/', segments.Take(segments.Count - 1)) : "");
+        _project = parts.ProjectBase;
+        _org = parts.OrganisationBase;
         _http = http;
         _authorization = Convert.ToBase64String(Encoding.ASCII.GetBytes(":" + pat));
         _minSpacing = TimeSpan.FromSeconds(60.0 / maxRequestsPerMinute);
