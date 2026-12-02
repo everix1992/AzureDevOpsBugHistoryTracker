@@ -396,8 +396,8 @@ reason.
 
 | # | Item | Result | Change made |
 |---|---|---|---|
-| 1 | Waits in the first history scan at 120/min; headers Azure DevOps sends | | |
-| 2 | Link changes move the bug's changed date (from the bug / from the story / removals) | | |
+| 1 | Waits in the first history scan at 120/min; headers Azure DevOps sends | Passed (2026-12-02). A: the first history scan finished with every scan-log row Succeeded and none throttled. B: an ordinary call sent only `X-RateLimit-Cost` (about 0.006 TSTU), which is expected well below the threshold. | None |
+| 2 | Link changes move the bug's changed date (from the bug / from the story / removals) | (b), 2026-12-02. An update that only adds a Related link has no `System.ChangedDate` and leaves "Updated by" unchanged, so hourly scans miss it and the daily reconcile picks it up within a day. Not checked from the story's side or for removals, which would not change the outcome. | None: a day's delay is acceptable for per-sprint counts |
 | 3 | Day-precision queries with one-day overlap miss nothing | | |
 | 4 | Every sprint listed with the right dates | | |
 | 5 | Sprints under the root form one sequence | | |
