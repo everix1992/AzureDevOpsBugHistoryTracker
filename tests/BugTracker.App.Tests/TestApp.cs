@@ -19,7 +19,8 @@ public sealed class TestApp : IAsyncDisposable
     private readonly WebApplication _app;
     private readonly TaskCompletionSource<ScanRun> _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private TestApp(ScannerFixture fixture, ScriptedClientFactory factory, bool runScheduler)
+    private TestApp(ScannerFixture fixture, ScriptedClientFactory factory, bool runScheduler,
+        Action<IServiceCollection>? services)
     {
         Fixture = fixture;
         Factory = factory;
@@ -31,7 +32,11 @@ public sealed class TestApp : IAsyncDisposable
             CredentialStore = Credentials,
             AdoClientFactory = factory,
             TimeProvider = fixture.Time,
-            Configure = b => b.WebHost.UseTestServer(),
+            Configure = b =>
+            {
+                b.WebHost.UseTestServer();
+                services?.Invoke(b.Services);
+            },
         });
         Coordinator.ScanFinished += run => _finished.TrySetResult(run);
     }
@@ -39,10 +44,10 @@ public sealed class TestApp : IAsyncDisposable
     /// <summary>The app is configured and scripted before it starts, because a scheduler loop runs a cycle as soon as it
     /// can.</summary>
     public static async Task<TestApp> CreateAsync(bool configured = false, bool runScheduler = false,
-        Action<TestApp>? beforeStart = null)
+        Action<TestApp>? beforeStart = null, Action<IServiceCollection>? services = null)
     {
         var fixture = await ScannerFixture.CreateAsync();
-        var app = new TestApp(fixture, new ScriptedClientFactory(fixture.Factory), runScheduler);
+        var app = new TestApp(fixture, new ScriptedClientFactory(fixture.Factory), runScheduler, services);
         if (configured) await app.ConfigureAsync();
         beforeStart?.Invoke(app);
         await app._app.StartAsync();

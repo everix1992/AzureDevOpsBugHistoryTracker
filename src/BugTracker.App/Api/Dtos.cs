@@ -1,3 +1,4 @@
+using BugTracker.Core.Engine;
 using BugTracker.Core.Model;
 using BugTracker.Core.Settings;
 
@@ -30,3 +31,29 @@ public sealed record PersonDto(string Key, string DisplayName, bool IsDeveloper,
     bool SeenInDevelopment);
 
 public sealed record PersonUpdateRequest(bool IsDeveloper, bool IsActive, bool IsMe);
+
+public sealed record ShareDto(int CauseItemId, string CauseTitle, string DeveloperKey, string DeveloperName,
+    string? SprintName, double Weight);
+
+public sealed record ReviewRow(int BugId, string Title, string State, DateTime CreatedUtc, int? ParentId,
+    string? ParentTitle, string Status, string? Reason, string? Method, string? Rule, bool Deferred,
+    string? FoundSprintName, IReadOnlyList<ShareDto> Shares, string Url);
+
+public sealed record CandidateDto(CandidateFact Fact, IReadOnlyList<string> DeveloperNames, string? SprintName);
+
+public sealed record ReviewDecisionDto(string Outcome, IReadOnlyList<ReviewChoice> Choices, DateTime DecidedUtc);
+
+public sealed record ReviewListDto(int Total, IReadOnlyList<ReviewRow> Items);
+
+public sealed record ReviewDetailDto(ReviewRow Bug, IReadOnlyList<CandidateDto> Candidates, ReviewDecisionDto? Decision);
+
+public sealed record ReviewRequest(ReviewOutcome Outcome, IReadOnlyList<ReviewChoice>? Choices,
+    IReadOnlyList<int>? ShownItemIds, bool? SpotCheck);
+
+public sealed record LookupRequest(int WorkItemId);
+
+public sealed record SpotCheckStatDto(string Rule, int Checked, int Agreed);
+
+public sealed record ReviewExportEntry(int BugId, DateTime DecidedUtc, ReviewOutcome Outcome,
+    IReadOnlyList<ReviewChoice> Choices, IReadOnlyList<CandidateFact> Candidates, string? SpotCheckRule,
+    int? SpotCheckPickItemId);

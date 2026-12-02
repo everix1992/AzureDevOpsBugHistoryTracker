@@ -40,6 +40,7 @@ public static class AppHost
             ?? (options.Demo
                 ? new DemoClientFactory(time)
                 : new AdoClientFactory(store, credentials, sp.GetRequiredService<IHttpClientFactory>())));
+        services.AddSingleton<Random>(_ => Random.Shared);
         services.AddSingleton<Scanner>();
         if (options is { Demo: true, DemoPrefill: true })
             services.AddHostedService<DemoSeeder>();
@@ -59,6 +60,7 @@ public static class AppHost
         app.MapStatusEndpoints(options.Demo);
         app.MapSettingsEndpoints();
         app.MapPeopleEndpoints();
+        app.MapReviewEndpoints();
         app.MapFallback(ServeIndexAsync);
         return app;
     }
