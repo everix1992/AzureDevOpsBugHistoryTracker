@@ -334,6 +334,77 @@ describe('MetricsPage', () => {
     expect(within(coverageSection()).queryByRole('table')).not.toBeInTheDocument()
   })
 
+  it('a note between two shown sprints is marked, not listed as outside', async () => {
+    fakeApi(routes({ 'GET /api/notes': [{ id: 4, date: '2026-07-20', text: 'Switched editor' }] }))
+    renderPage()
+    await loaded()
+
+    const text = await within(screen.getByRole('region', { name: 'Notes' })).findByText('Switched editor')
+    const item = text.closest('li')
+    expect(item).toHaveTextContent('1')
+    expect(item?.querySelector('[title="Outside the sprints shown"]')).toBeNull()
+  })
+
+  it('the median is relabelled when developers are chosen', async () => {
+    fakeApi(routes())
+    const user = userEvent.setup()
+    renderPage()
+    await loaded()
+    expect(within(trendSection()).getByRole('list', { name: 'Legend' })).toHaveTextContent('Team median')
+
+    await user.click(screen.getByRole('checkbox', { name: /^Developer A/ }))
+    await user.click(screen.getByRole('checkbox', { name: /^Developer B/ }))
+
+    const legend = within(trendSection()).getByRole('list', { name: 'Legend' })
+    await waitFor(() => expect(legend).toHaveTextContent('Median of chosen developers'))
+    expect(legend).not.toHaveTextContent('Team median')
+    expect(within(trendSection()).getByRole('columnheader', { name: 'Median of chosen developers' })).toBeInTheDocument()
+    expect(within(comparisonSection()).getByRole('row', { name: /Median of chosen developers/ })).toBeInTheDocument()
+    expect(within(comparisonSection()).queryByText('Team median')).not.toBeInTheDocument()
+  })
+
+  it('no median is shown for a single developer', async () => {
+    const one = metrics()
+    fakeApi(
+      routes({
+        'GET /api/metrics': (call: FakeCall) => ({
+          body: call.url.includes('developers')
+            ? { ...one, series: one.series.slice(0, 1), comparison: one.comparison.slice(0, 1), medianBugs: 6 }
+            : one,
+        }),
+      }),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await loaded()
+
+    await user.click(screen.getByRole('checkbox', { name: /^Developer A/ }))
+
+    await waitFor(() => expect(within(comparisonSection()).getAllByRole('row')).toHaveLength(2))
+    expect(within(comparisonSection()).queryByText(/median/i)).not.toBeInTheDocument()
+    expect(within(trendSection()).getByRole('list', { name: 'Legend' })).not.toHaveTextContent(/median/i)
+    expect(within(trendSection()).queryByRole('columnheader', { name: /median/i })).not.toBeInTheDocument()
+  })
+
+  it('a failed people load shows an error, not an empty developer list', async () => {
+    fakeApi(routes({ 'GET /api/people': () => ({ status: 500, body: { error: 'The database is locked.' } }) }))
+    renderPage()
+    await loaded()
+
+    const filters = screen.getByRole('group', { name: 'Filters' })
+    expect(await within(filters).findByText(/The database is locked\./)).toBeInTheDocument()
+    expect(within(filters).queryByText('None marked yet')).not.toBeInTheDocument()
+  })
+
+  it('a failed sprints load shows an error beside the sprint range', async () => {
+    fakeApi(routes({ 'GET /api/sprints': () => ({ status: 500, body: { error: 'The sprint dates could not be read.' } }) }))
+    renderPage()
+    await loaded()
+
+    const filters = screen.getByRole('group', { name: 'Filters' })
+    expect(await within(filters).findByText(/The sprint dates could not be read\./)).toBeInTheDocument()
+  })
+
   it('an empty sprint range says so instead of waiting for a scan', async () => {
     const api = fakeApi(
       routes({

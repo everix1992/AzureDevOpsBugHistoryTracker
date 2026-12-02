@@ -18,6 +18,8 @@ interface Props {
   rolling: boolean
   markers: NoteMarker[]
   colours: Map<string, string>
+  /** What the median line is a median of; null hides it (one developer has no median to compare with). */
+  medianLabel: string | null
 }
 
 /** Clean ticks from 0 to just above the highest value: halves for small counts, whole numbers otherwise. */
@@ -78,7 +80,7 @@ function legendName(d: DeveloperSeries) {
   return d.isMe ? `${d.displayName} (you)` : d.displayName
 }
 
-export default function TrendChart({ result, rolling, markers, colours }: Props) {
+export default function TrendChart({ result, rolling, markers, colours, medianLabel }: Props) {
   const rows = trendRows(result, rolling)
   const bands = provisionalBands(result.sprints)
   const yTicks = valueTicks(rows)
@@ -111,13 +113,15 @@ export default function TrendChart({ result, rolling, markers, colours }: Props)
                 <td className={d.isMe ? 'trend__tooltip-me' : undefined}>{legendName(d)}</td>
               </tr>
             ))}
-            <tr>
-              <td>
-                <span className="line-key line-key--median" />
-              </td>
-              <td className="num">{row.median === null ? '–' : formatCount(row.median)}</td>
-              <td>Team median</td>
-            </tr>
+            {medianLabel && (
+              <tr>
+                <td>
+                  <span className="line-key line-key--median" />
+                </td>
+                <td className="num">{row.median === null ? '–' : formatCount(row.median)}</td>
+                <td>{medianLabel}</td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -199,18 +203,20 @@ export default function TrendChart({ result, rolling, markers, colours }: Props)
               isAnimationActive={false}
             />
           ))}
-          <Line
-            name="Team median"
-            type="linear"
-            dataKey={(r: TrendRow) => r.median}
-            stroke="var(--median)"
-            strokeWidth={2}
-            strokeDasharray="6 4"
-            dot={false}
-            activeDot={{ r: 4, strokeWidth: 2, stroke: 'var(--surface)', fill: 'var(--median)' }}
-            connectNulls={false}
-            isAnimationActive={false}
-          />
+          {medianLabel && (
+            <Line
+              name={medianLabel}
+              type="linear"
+              dataKey={(r: TrendRow) => r.median}
+              stroke="var(--median)"
+              strokeWidth={2}
+              strokeDasharray="6 4"
+              dot={false}
+              activeDot={{ r: 4, strokeWidth: 2, stroke: 'var(--surface)', fill: 'var(--median)' }}
+              connectNulls={false}
+              isAnimationActive={false}
+            />
+          )}
         </LineChart>
       </div>
 
@@ -226,10 +232,12 @@ export default function TrendChart({ result, rolling, markers, colours }: Props)
               {legendName(d)}
             </li>
           ))}
-        <li>
-          <span className="line-key line-key--median" />
-          Team median
-        </li>
+        {medianLabel && (
+          <li>
+            <span className="line-key line-key--median" />
+            {medianLabel}
+          </li>
+        )}
         {bands.length > 0 && (
           <li>
             <span className="band-key" />
@@ -256,9 +264,11 @@ export default function TrendChart({ result, rolling, markers, colours }: Props)
                     {legendName(d)}
                   </th>
                 ))}
-                <th scope="col" className="num">
-                  Team median
-                </th>
+                {medianLabel && (
+                  <th scope="col" className="num">
+                    {medianLabel}
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -273,7 +283,7 @@ export default function TrendChart({ result, rolling, markers, colours }: Props)
                       {r.values[d.developerKey] === null ? '–' : formatCount(r.values[d.developerKey] ?? 0)}
                     </td>
                   ))}
-                  <td className="num">{r.median === null ? '–' : formatCount(r.median)}</td>
+                  {medianLabel && <td className="num">{r.median === null ? '–' : formatCount(r.median)}</td>}
                 </tr>
               ))}
             </tbody>

@@ -111,19 +111,23 @@ export function trendRows(result: MetricsResult, rolling: boolean): TrendRow[] {
 const dayNumber = (date: string) => Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10)) / 86_400_000
 
 /**
- * Places each note inside the sprint its date falls in, in proportion to the day. Notes before, after or between the
- * shown sprints get no marker; they stay listed in the panel.
+ * Places each note inside the sprint its date falls in, in proportion to the day. A note dated in a gap between two
+ * shown sprints sits on their boundary. Notes before the first or after the last shown sprint get no marker; they stay
+ * listed in the panel.
  */
 export function placeNotes(notes: Note[], sprints: SprintRef[]): NoteMarker[] {
   const placed: Omit<NoteMarker, 'number'>[] = []
   for (const note of [...notes].sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id)) {
     const index = sprints.findIndex((s) => s.start <= note.date && note.date <= s.finish)
-    if (index < 0) continue
-    const s = sprints[index]
-    const days = dayNumber(s.finish) - dayNumber(s.start) + 1
-    const into = dayNumber(note.date) - dayNumber(s.start) + 0.5
-    placed.push({ note, x: index - 0.5 + into / days })
+    if (index >= 0) {
+      const s = sprints[index]
+      const days = dayNumber(s.finish) - dayNumber(s.start) + 1
+      const into = dayNumber(note.date) - dayNumber(s.start) + 0.5
+      placed.push({ note, x: index - 0.5 + into / days })
+      continue
+    }
+    const before = sprints.findIndex((s, i) => s.finish < note.date && i + 1 < sprints.length && note.date < sprints[i + 1].start)
+    if (before >= 0) placed.push({ note, x: before + 0.5 })
   }
   return placed.map((m, i) => ({ ...m, number: i + 1 }))
 }
-

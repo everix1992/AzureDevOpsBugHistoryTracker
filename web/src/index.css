@@ -1447,6 +1447,13 @@ textarea {
   font-size: 13px;
 }
 
+.metrics-filters__error {
+  align-self: end;
+  max-width: 40ch;
+  color: var(--bad);
+  font-size: 13px;
+}
+
 .metrics-filters__hidden {
   color: var(--warn);
   font-weight: 600;

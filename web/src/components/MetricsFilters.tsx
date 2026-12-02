@@ -6,6 +6,8 @@ interface Props {
   sprints: Sprint[]
   /** Developers from /api/people, inactive ones included. */
   developers: PersonDto[]
+  developersError: string | null
+  sprintsError: string | null
   lag: LagStats | null
   sprintsHidden: number
   onChange: (filters: MetricsFilterValues) => void
@@ -20,7 +22,16 @@ function lagGuidance(lag: LagStats | null): string {
   return `Bugs usually turn up ${lag.medianDays} days after the work that caused them, and 80% within ${lag.p80Days} days (from ${lag.bugs} bugs).`
 }
 
-export default function MetricsFilters({ filters, sprints, developers, lag, sprintsHidden, onChange }: Props) {
+export default function MetricsFilters({
+  filters,
+  sprints,
+  developers,
+  developersError,
+  sprintsError,
+  lag,
+  sprintsHidden,
+  onChange,
+}: Props) {
   const set = (change: Partial<MetricsFilterValues>) => onChange({ ...filters, ...change })
   const listed = developers.filter((d) => d.isActive || filters.includeInactive || filters.developers.includes(d.key))
   const chosen = new Set(filters.developers)
@@ -64,9 +75,18 @@ export default function MetricsFilters({ filters, sprints, developers, lag, spri
             {sprintOptions}
           </select>
         </div>
+        {sprintsError && (
+          <p className="metrics-filters__error" role="alert">
+            {sprintsError} Only the full range is available.
+          </p>
+        )}
         <fieldset className="metrics-filters__field metrics-filters__developers">
           <legend>Developers</legend>
-          {listed.length === 0 ? (
+          {developersError ? (
+            <p className="metrics-filters__error" role="alert">
+              {developersError} The chart still shows every developer.
+            </p>
+          ) : listed.length === 0 ? (
             <span className="muted">None marked yet</span>
           ) : (
             <ul className="metrics-filters__checks">
@@ -85,7 +105,9 @@ export default function MetricsFilters({ filters, sprints, developers, lag, spri
               ))}
             </ul>
           )}
-          {chosen.size === 0 && <span className="metrics-filters__hint">None ticked shows everyone.</span>}
+          {!developersError && chosen.size === 0 && (
+            <span className="metrics-filters__hint">None ticked shows everyone.</span>
+          )}
         </fieldset>
         <label className="check metrics-filters__toggle">
           <input

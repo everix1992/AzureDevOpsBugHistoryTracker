@@ -25,10 +25,14 @@ const ROLLING_SPAN = 3
 export default function MetricsPage() {
   const [filters, setFilters] = useState<MetricsFilterValues>(DEFAULT_METRICS_FILTERS)
   const [result, setResult] = useState<MetricsResult | null>(null)
+  // The server takes the median over the developers asked for, so the label follows the query that was answered.
+  const [resultForChosen, setResultForChosen] = useState(false)
   const [answeredKey, setAnsweredKey] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [people, setPeople] = useState<PersonDto[]>([])
+  const [peopleError, setPeopleError] = useState<string | null>(null)
   const [sprints, setSprints] = useState<Sprint[]>([])
+  const [sprintsError, setSprintsError] = useState<string | null>(null)
   const [notes, setNotes] = useState<Note[] | null>(null)
   const [notesError, setNotesError] = useState<string | null>(null)
   // Typing "60" asks for "6" first; an answer that arrives after a newer request is dropped.
@@ -41,13 +45,13 @@ export default function MetricsPage() {
     let live = true
     getPeople()
       .then((list) => live && setPeople(list))
-      .catch(() => {})
+      .catch((e: unknown) => live && setPeopleError(errorText(e, 'The developer list could not be read.')))
     getSprints()
       .then((list) => {
         const today = todayIso()
         if (live) setSprints(list.filter((s) => s.start <= today))
       })
-      .catch(() => {})
+      .catch((e: unknown) => live && setSprintsError(errorText(e, 'The sprint list could not be read.')))
     getNotes()
       .then((list) => live && setNotes(list))
       .catch((e: unknown) => live && setNotesError(errorText(e, 'The notes could not be read.')))
@@ -58,10 +62,12 @@ export default function MetricsPage() {
 
   useEffect(() => {
     const seq = ++requestSeq.current
-    getMetrics(JSON.parse(queryKey) as typeof query)
+    const asked = JSON.parse(queryKey) as typeof query
+    getMetrics(asked)
       .then((answer) => {
         if (seq !== requestSeq.current) return
         setResult(answer)
+        setResultForChosen(asked.developers !== undefined)
         setError(null)
       })
       .catch((e: unknown) => {
@@ -73,6 +79,7 @@ export default function MetricsPage() {
   }, [queryKey])
 
   const loading = answeredKey !== queryKey
+  const medianName = resultForChosen ? 'Median of chosen developers' : 'Team median'
   const developers = useMemo(
     () => people.filter((p) => p.isDeveloper).sort((a, b) => a.displayName.localeCompare(b.displayName)),
     [people],
@@ -95,6 +102,8 @@ export default function MetricsPage() {
         filters={filters}
         sprints={sprints}
         developers={developers}
+        developersError={peopleError}
+        sprintsError={sprintsError}
         lag={result?.lag ?? null}
         sprintsHidden={result?.sprintsHiddenAsTooYoung ?? 0}
         onChange={setFilters}
@@ -136,6 +145,7 @@ export default function MetricsPage() {
               rangeSet={filters.fromSprintId !== null || filters.toSprintId !== null}
               markers={markers}
               colours={colours}
+              medianLabel={result.series.length >= 2 ? medianName : null}
             />
           )}
         </section>
@@ -152,7 +162,12 @@ export default function MetricsPage() {
                 </p>
               </div>
             ) : (
-              <ComparisonTable rows={result.comparison} medianBugs={result.medianBugs} colours={colours} />
+              <ComparisonTable
+                rows={result.comparison}
+                medianBugs={result.medianBugs}
+                medianLabel={result.comparison.length >= 2 ? medianName : null}
+                colours={colours}
+              />
             )}
           </section>
 
@@ -188,12 +203,14 @@ function TrendBody({
   rangeSet,
   markers,
   colours,
+  medianLabel,
 }: {
   result: MetricsResult
   rolling: boolean
   rangeSet: boolean
   markers: NoteMarker[]
   colours: Map<string, string>
+  medianLabel: string | null
 }) {
   if (result.sprints.length === 0) {
     return (
@@ -227,5 +244,5 @@ function TrendBody({
       </div>
     )
   }
-  return <TrendChart result={result} rolling={rolling} markers={markers} colours={colours} />
+  return <TrendChart result={result} rolling={rolling} markers={markers} colours={colours} medianLabel={medianLabel} />
 }
