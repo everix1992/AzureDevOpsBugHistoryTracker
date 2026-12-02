@@ -369,7 +369,7 @@ public sealed class TrackerStoreTests : IDisposable
 
         // The store promises no order, so the pairs are sorted here. Matching is ordinal: "closed" and "Closed" are two.
         Assert.Equal(
-            [("Bug", "Closed"), ("Bug", "New"), ("Bug", "closed"), ("User Story", "Retired Coding"), ("User Story", "New")],
+            [("Bug", "Closed"), ("Bug", "New"), ("Bug", "closed"), ("User Story", "New"), ("User Story", "Retired Coding")],
             pairs.OrderBy(p => p.Type, StringComparer.Ordinal).ThenBy(p => p.State, StringComparer.Ordinal).ToList());
     }
 
