@@ -38,6 +38,19 @@ public sealed class PeopleEndpointsTests
     private static async Task<Attribution> AttributionOfAsync(TestApp app, int bugId)
         => (await app.Store.GetAttributionsAsync()).Single(a => a.BugId == bugId);
 
+    // The recompute after a person change runs in the background, so the test waits for its result.
+    private static async Task<Attribution> AttributionOnceAsync(TestApp app, int bugId, AttributionStatus status)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
+        {
+            var attribution = await AttributionOfAsync(app, bugId);
+            if (attribution.Status == status) return attribution;
+            if (DateTime.UtcNow > deadline) throw new TimeoutException($"Bug {bugId} never became {status}.");
+            await Task.Delay(10);
+        }
+    }
+
     private static Task<ScanRun> ScanAsync(TestApp app)
         => app.Coordinator.RunExclusiveAsync(c => app.Scanner.RunRegularAsync(c), default);
 
@@ -100,7 +113,7 @@ public sealed class PeopleEndpointsTests
             new { isDeveloper = true, isActive = true, isMe = true });
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal(AttributionStatus.Attributed, (await AttributionOfAsync(app, 500)).Status);
+        await AttributionOnceAsync(app, 500, AttributionStatus.Attributed);
         var person = (await app.Store.GetPeopleAsync()).Single(p => p.Key == DevA);
         Assert.True(person is { IsDeveloper: true, IsActive: true, IsMe: true });
     }
@@ -117,7 +130,7 @@ public sealed class PeopleEndpointsTests
     }
 
     [Fact]
-    public async Task PutPerson_DuringScan_WaitsAndIsApplied()
+    public async Task PutPerson_DuringScan_SavesAtOnceAndIsApplied()
     {
         await using var app = await TestApp.CreateAsync(configured: true);
         AddBugWithUntickedDeveloper(app);
@@ -131,15 +144,14 @@ public sealed class PeopleEndpointsTests
         Assert.Equal(HttpStatusCode.Accepted, (await app.Client.PostAsync("/api/scan", null)).StatusCode);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
-        var put = app.Client.PutAsJsonAsync($"/api/people/{DevA}", new { isDeveloper = true, isActive = true, isMe = false });
-        await Task.Delay(300);
-        Assert.False(put.IsCompleted);
+        var put = await app.Client.PutAsJsonAsync($"/api/people/{DevA}", new { isDeveloper = true, isActive = true, isMe = false })
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        Assert.True((await put.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("isDeveloper").GetBoolean());
 
         release.SetResult();
-        Assert.Equal(HttpStatusCode.OK, (await put.WaitAsync(TimeSpan.FromSeconds(30))).StatusCode);
         await DrainScansAsync(app);
-        var attribution = await AttributionOfAsync(app, 500);
-        Assert.Equal(AttributionStatus.Attributed, attribution.Status);
+        var attribution = await AttributionOnceAsync(app, 500, AttributionStatus.Attributed);
         Assert.Equal(DevA, Assert.Single(attribution.Shares).DeveloperKey);
     }
 }

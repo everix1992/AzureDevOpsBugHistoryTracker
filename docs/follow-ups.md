@@ -6,6 +6,10 @@ These are smaller findings from the milestone 1 code reviews. Each was judged sa
 
 - **Shared request pacing across scan steps.** Each scan and each history-scan month builds a new Azure DevOps client (AdoClientFactory.cs). The first request of each step is therefore unpaced, and a "slow down" hint from the previous step is lost. That costs at most about one extra request per step, and the next response pauses again. One long-lived pacer would close the gap.
 - **The states request waits behind a running scan.** `POST /api/ado/states` now runs inside the scan gate, so the Settings page's states section can stay on "loading" for a whole history-scan month. That includes the refetch after a save, which queues behind the scan the save just asked for. Show a "waiting for the current scan step" message, or cache the last answer.
+- **Settings saves wait behind a running scan step.** `PUT /api/settings` saves and recomputes inside the scan gate,
+  so during a history scan a save can sit for minutes. People changes no longer do this: they save at once and
+  queue a background recompute (`ScanCoordinator.RequestRecompute`). Settings could do the same, except a project
+  change with a reset, which must stay exclusive.
 - **The same project in two URL forms gets two keys.** `https://{org}.visualstudio.com/{project}` and `https://dev.azure.com/{org}/{project}` normalise differently, so switching between them offers the destructive reset.
 - **`hadData` counts only work items.** A configured project whose scans found no bugs keeps its scan state (watermark, history-scan cursor) when the project URL changes, and a reset is refused.
 - **A reset also deletes notes and people.** Decide whether those should survive a project change.

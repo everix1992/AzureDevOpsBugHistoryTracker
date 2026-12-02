@@ -19,6 +19,7 @@ public sealed class ScanCoordinator(Scanner scanner, TrackerStore store, ICreden
     private readonly object _lock = new();
     private int _stepsRunning;
     private bool _requestPending;
+    private bool _recomputePending;
     private TaskCompletionSource _wake = NewWake();
 
     public event Action<ScanRun>? ScanFinished;
@@ -47,6 +48,18 @@ public sealed class ScanCoordinator(Scanner scanner, TrackerStore store, ICreden
         if (options.RunScheduler) Wake();
         else _ = Task.Run(RunRequestedAsync);
         return true;
+    }
+
+    /// <summary>Re-runs attribution once no scan or backfill step is running, without waiting for it. Requests made
+    /// while one is still waiting for its turn share that run.</summary>
+    public void RequestRecompute()
+    {
+        lock (_lock)
+        {
+            if (_recomputePending) return;
+            _recomputePending = true;
+        }
+        _ = Task.Run(RunRecomputeAsync);
     }
 
     /// <summary>Makes the scheduler loop run a cycle now instead of waiting for its next due time.</summary>
@@ -146,10 +159,19 @@ public sealed class ScanCoordinator(Scanner scanner, TrackerStore store, ICreden
         }
     }
 
-    public override Task StopAsync(CancellationToken cancellationToken)
+    public override async Task StopAsync(CancellationToken cancellationToken)
     {
         _shutdown.Cancel();
-        return base.StopAsync(cancellationToken);
+        await base.StopAsync(cancellationToken);
+        // A background recompute does not stop part-way through a write, so shutdown waits for whatever holds the gate.
+        try
+        {
+            await _gate.WaitAsync(cancellationToken);
+            _gate.Release();
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     public override void Dispose()
@@ -171,6 +193,31 @@ public sealed class ScanCoordinator(Scanner scanner, TrackerStore store, ICreden
         {
             lock (_lock) _stepsRunning--;
             _gate.Release();
+        }
+    }
+
+    private async Task RunRecomputeAsync()
+    {
+        try
+        {
+            await RunExclusiveAsync(async c =>
+            {
+                // Cleared before the recompute reads anything, so a change saved while it runs asks for another one.
+                lock (_lock) _recomputePending = false;
+                await scanner.RecomputeAsync(c);
+                return true;
+            }, _shutdown.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception e)
+        {
+            log.LogError(e, "Recompute failed");
+        }
+        finally
+        {
+            lock (_lock) _recomputePending = false;
         }
     }
 

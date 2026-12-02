@@ -11,19 +11,15 @@ public static class PeopleEndpoints
     {
         api.MapGet("/api/people", async (TrackerStore store) => await ListAsync(store));
 
+        // The flags are saved at once; attribution catches up after any running scan step, which can take minutes.
         api.MapPut("/api/people/{key}", async (string key, PersonUpdateRequest body, TrackerStore store,
-            Scanner scanner, ScanCoordinator coordinator, CancellationToken ct) =>
+            ScanCoordinator coordinator) =>
         {
-            var found = await coordinator.RunExclusiveAsync(async c =>
-            {
-                if ((await store.GetPeopleAsync()).All(p => p.Key != key)) return false;
-                await store.SetPersonFlagsAsync(key, body.IsDeveloper, body.IsActive, body.IsMe);
-                await scanner.RecomputeAsync(c);
-                return true;
-            }, ct);
-            return found
-                ? Results.Ok((await ListAsync(store)).Single(p => p.Key == key))
-                : Results.NotFound(new { error = "Unknown person." });
+            if ((await store.GetPeopleAsync()).All(p => p.Key != key))
+                return Results.NotFound(new { error = "Unknown person." });
+            await store.SetPersonFlagsAsync(key, body.IsDeveloper, body.IsActive, body.IsMe);
+            coordinator.RequestRecompute();
+            return Results.Ok((await ListAsync(store)).Single(p => p.Key == key));
         });
     }
 
