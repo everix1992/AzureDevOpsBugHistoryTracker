@@ -433,6 +433,59 @@ public sealed class ScannerTests
     }
 
     [Fact]
+    public async Task RelatedStoryInAnotherProject_IsStoredGoneAndNeverAttributed()
+    {
+        using var f = await CreateAsync();
+        f.AddStory(100, parent: null, created: f.DaysAgo(20), developer: DevA, finished: f.DaysAgo(15));
+        f.SetField(100, TeamProject, "Other");
+        f.AddBug(500, created: f.TodayAt(9), related: [100]);
+
+        await f.Scanner.RunRegularAsync(default);
+        var storedGone = (await f.StoredItemsAsync())[100].IsGone;
+        var attribution = await f.AttributionOfAsync(500);
+        var revisionCalls = f.Ado.Calls.Count(c => c == "GetRevisions:100");
+        f.Factory.RequestedItemIds.Clear();
+        await f.Scanner.RunRegularAsync(default);
+
+        Assert.True(storedGone);
+        Assert.Equal((AttributionStatus.NeedsReview, ReviewReason.NoRelatedStory),
+            (attribution.Status, attribution.ReviewReason));
+        Assert.Equal(0, revisionCalls);
+        Assert.Contains(500, f.Factory.RequestedItemIds);
+        Assert.DoesNotContain(100, f.Factory.RequestedItemIds);
+    }
+
+    [Fact]
+    public async Task SiblingInAnotherProject_IsStoredGone()
+    {
+        using var f = await CreateAsync();
+        f.AddFeature(10);
+        f.AddStory(101, parent: 10, created: f.DaysAgo(20), developer: DevA, finished: f.DaysAgo(15));
+        f.SetField(101, TeamProject, "Other");
+        f.AddBug(500, created: f.TodayAt(9), parent: 10);
+
+        await f.Scanner.RunRegularAsync(default);
+
+        Assert.Equal(AttributionStatus.NeedsReview, (await f.AttributionOfAsync(500)).Status);
+        Assert.True((await f.StoredItemsAsync())[101].IsGone);
+        Assert.DoesNotContain("GetRevisions:101", f.Ado.Calls);
+    }
+
+    [Fact]
+    public async Task ChangedBugInAnotherProject_IsStoredGone()
+    {
+        using var f = await CreateAsync();
+        f.AddBug(500, created: f.TodayAt(9));
+        f.SetField(500, TeamProject, "Other");
+
+        await f.Scanner.RunRegularAsync(default);
+
+        Assert.True((await f.StoredItemsAsync())[500].IsGone);
+        var attribution = await f.AttributionOfAsync(500);
+        Assert.Equal((AttributionStatus.OutOfScope, OutOfScopeReason.Gone), (attribution.Status, attribution.OutOfScopeReason));
+    }
+
+    [Fact]
     public async Task GoneCause_IsNotRefetched()
     {
         using var f = await CreateAsync();

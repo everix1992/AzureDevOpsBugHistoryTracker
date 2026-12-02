@@ -163,8 +163,9 @@ public sealed class Scanner(TrackerStore store, IAdoClientFactory ado, TimeProvi
     }
 
     // A requested bug or cause that fails its check is marked gone rather than stored, so it keeps its stored type and
-    // the engine still sees a gone bug or a gone story. An id that is both is judged as a bug. Any other item (an
-    // ancestor, a changed story) is stored when returned and left alone when not.
+    // the engine still sees a gone bug or a gone story. An id that is both is judged as a bug. A new bug from another
+    // project is stored, already gone. Any other item (an ancestor, a changed story) is stored when returned and left
+    // alone when not.
     private async Task FetchRequestedAsync(Session session, IReadOnlyCollection<int> requested,
         IReadOnlySet<int> queriedBugIds, IReadOnlySet<int> reconciledCauses, Snapshot stored, CancellationToken ct)
     {
@@ -189,6 +190,7 @@ public sealed class Scanner(TrackerStore store, IAdoClientFactory ado, TimeProvi
                 : !isCause || ((session.IsBugType(type) || session.IsStoryType(type)) && session.InProject(item));
             if (valid) keep.Add(item);
             else if (known is not null) gone.Add(id);
+            else if (isBug && session.IsBugType(type)) keep.Add(item);
         }
 
         await UpsertAsync(session, keep);
@@ -272,7 +274,7 @@ public sealed class Scanner(TrackerStore store, IAdoClientFactory ado, TimeProvi
     private async Task<IReadOnlyList<WorkItem>> UpsertAsync(Session session, IReadOnlyCollection<AdoWorkItem> items)
     {
         if (items.Count == 0) return [];
-        var mapped = items.Select(i => AdoMapper.ToWorkItem(i, session.Settings.EstimateField)).ToList();
+        var mapped = items.Select(session.ToStoredItem).ToList();
         await store.UpsertWorkItemsAsync(mapped, items.SelectMany(AdoMapper.ToLinks).ToList());
         return mapped;
     }
@@ -368,6 +370,16 @@ public sealed class Scanner(TrackerStore store, IAdoClientFactory ado, TimeProvi
         public bool InProject(AdoWorkItem item)
             => AdoMapper.ProjectOf(item) is not { } project
                || project.Equals(_project.Value, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>The item as it is stored. A bug or story from another project is stored already gone: the app
+        /// tracks one project, so it can never be a cause, and being stored keeps it from being requested again.
+        /// </summary>
+        public WorkItem ToStoredItem(AdoWorkItem item)
+        {
+            var mapped = AdoMapper.ToWorkItem(item, Settings.EstimateField);
+            mapped.IsGone = (IsBugType(mapped.Type) || IsStoryType(mapped.Type)) && !InProject(item);
+            return mapped;
+        }
 
         public async Task<IReadOnlyList<int>> FindChangedSinceAsync(string[] types, DateOnly since, CancellationToken ct)
         {
