@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { ApiError, getStatus } from './api/client'
 import type { StatusDto } from './api/types'
@@ -6,6 +6,9 @@ import NavBar from './components/NavBar'
 import ReviewPage from './pages/ReviewPage'
 import SettingsPage from './pages/SettingsPage'
 import SetupPage from './pages/SetupPage'
+
+// The charting library is most of the bundle, so the metrics page loads on its own.
+const MetricsPage = lazy(() => import('./pages/MetricsPage'))
 
 const FAST_POLL_MS = 2_000
 const SLOW_POLL_MS = 30_000
@@ -77,7 +80,11 @@ export function Shell() {
           <Route path="/" element={<Navigate to="/metrics" replace />} />
           <Route
             path="/metrics"
-            element={<Placeholder title="Metrics" text="Bugs caused per developer per sprint will be charted here." />}
+            element={
+              <Suspense fallback={<p className="muted">Loading…</p>}>
+                <MetricsPage />
+              </Suspense>
+            }
           />
           <Route path="/review" element={<ReviewPage />} />
           <Route path="/settings" element={<SettingsPage status={status} refreshStatus={refresh} />} />
@@ -85,15 +92,6 @@ export function Shell() {
         </Routes>
       </main>
     </>
-  )
-}
-
-function Placeholder({ title, text }: { title: string; text: string }) {
-  return (
-    <section className="placeholder">
-      <h1>{title}</h1>
-      <p className="muted">{text}</p>
-    </section>
   )
 }
 
