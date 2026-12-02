@@ -22,6 +22,11 @@ These are smaller findings from the milestone 1 code reviews. Each was judged sa
   near-zero point that drags the rolling average. If it does, add a settings list of excluded iteration ids: an
   excluded iteration stops being a sprint, and with no other sprint covering its dates, its work moves to the
   "No sprint" total instead of being dropped. Still open: whether bugs caused by such work should count at all.
+- **Gaps between sprint dates.** Found on the first real run: some sprints do not start the day after the previous
+  one ends (one gap ran 9 days). An item's sprint comes from its iteration when it left development, so work in a
+  dated sprint iteration is unaffected. Only the date fallback (an undated or root iteration at that moment) can
+  land in a gap, and then the item goes to "No sprint". If that total turns out large, let a gap date fall to the
+  next sprint.
 - **Related bugs are visible in spot-check mode.** The blind view could reveal which candidate came from a link.
 
 ## Scanning and data

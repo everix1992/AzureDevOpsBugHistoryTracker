@@ -400,7 +400,7 @@ reason.
 | 2 | Link changes move the bug's changed date (from the bug / from the story / removals) | (b), 2026-12-02. An update that only adds a Related link has no `System.ChangedDate` and leaves "Updated by" unchanged, so hourly scans miss it and the daily reconcile picks it up within a day. Not checked from the story's side or for removals, which would not change the outcome. | None: a day's delay is acceptable for per-sprint counts |
 | 3 | Day-precision queries with one-day overlap miss nothing | | |
 | 4 | Every sprint listed with the right dates | Passed (2026-12-02). The list also holds sprints from before the tracking start and a dated one-off iteration that should not count; see "Choosing which iterations count" in `docs/follow-ups.md`. | None yet |
-| 5 | Sprints under the root form one sequence | | |
+| 5 | Sprints under the root form one sequence | Passed (2026-12-02). No overlapping sprints. Sprint dates leave gaps between some sprints; see the gap note in `docs/follow-ups.md`. | None |
 | 6 | Revisions carry an iteration id that survives a move | | |
 | 7 | States listed for each type | | |
 | 8 | Histories over 200 revisions page correctly | | |
