@@ -130,7 +130,13 @@ export default function MetricsPage() {
           {result === null ? (
             !error && <p className="muted">Loading…</p>
           ) : (
-            <TrendBody result={result} rolling={filters.rolling} markers={markers} colours={colours} />
+            <TrendBody
+              result={result}
+              rolling={filters.rolling}
+              rangeSet={filters.fromSprintId !== null || filters.toSprintId !== null}
+              markers={markers}
+              colours={colours}
+            />
           )}
         </section>
 
@@ -179,11 +185,13 @@ export default function MetricsPage() {
 function TrendBody({
   result,
   rolling,
+  rangeSet,
   markers,
   colours,
 }: {
   result: MetricsResult
   rolling: boolean
+  rangeSet: boolean
   markers: NoteMarker[]
   colours: Map<string, string>
 }) {
@@ -194,7 +202,9 @@ function TrendBody({
         <p className="hint">
           {result.sprintsHiddenAsTooYoung > 0
             ? 'Every sprint in range ended too recently for the follow-up window. Shorten the window or turn it off.'
-            : 'Sprints appear here once the tracking start date has passed and a scan has read the sprint dates.'}
+            : rangeSet
+              ? 'No sprint falls in the chosen range. Check that From comes before To, or widen the range.'
+              : 'Sprints appear here once the tracking start date has passed and a scan has read the sprint dates.'}
         </p>
       </div>
     )

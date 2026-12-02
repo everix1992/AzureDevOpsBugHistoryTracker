@@ -333,4 +333,22 @@ describe('MetricsPage', () => {
     expect(within(comparisonSection()).queryByRole('table')).not.toBeInTheDocument()
     expect(within(coverageSection()).queryByRole('table')).not.toBeInTheDocument()
   })
+
+  it('an empty sprint range says so instead of waiting for a scan', async () => {
+    const api = fakeApi(
+      routes({
+        'GET /api/metrics': (call: FakeCall) => ({ body: call.url.includes('fromSprintId') ? EMPTY : metrics() }),
+      }),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await loaded()
+
+    await user.selectOptions(screen.getByLabelText('From sprint'), 'Sprint 4')
+    await user.selectOptions(screen.getByLabelText('To sprint'), 'Sprint 1')
+
+    expect(await within(trendSection()).findByText(/No sprint falls in the chosen range/)).toBeInTheDocument()
+    expect(within(trendSection()).queryByText(/once the tracking start date/)).not.toBeInTheDocument()
+    expect(api.callsTo('GET', '/api/metrics').at(-1)?.url).toBe('/api/metrics?fromSprintId=104&toSprintId=101')
+  })
 })

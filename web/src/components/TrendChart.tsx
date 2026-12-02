@@ -20,6 +20,16 @@ interface Props {
   colours: Map<string, string>
 }
 
+/** Clean ticks from 0 to just above the highest value: halves for small counts, whole numbers otherwise. */
+function valueTicks(rows: TrendRow[]): number[] {
+  const values = rows.flatMap((r) => [r.median, ...Object.values(r.values)]).filter((v): v is number => v !== null)
+  const top = Math.max(1, Math.ceil(Math.max(0, ...values)))
+  const step = top <= 2 ? 0.5 : top <= 5 ? 1 : Math.ceil(top / 4)
+  const ticks: number[] = []
+  for (let v = 0; v < top + step; v += step) ticks.push(v)
+  return ticks
+}
+
 /** Runs of consecutive provisional sprints, as index ranges. */
 function provisionalBands(sprints: SprintRef[]): [number, number][] {
   const bands: [number, number][] = []
@@ -71,6 +81,7 @@ function legendName(d: DeveloperSeries) {
 export default function TrendChart({ result, rolling, markers, colours }: Props) {
   const rows = trendRows(result, rolling)
   const bands = provisionalBands(result.sprints)
+  const yTicks = valueTicks(rows)
   const ordered = [...result.series].sort((a, b) => Number(a.isMe) - Number(b.isMe))
   const me = result.series.find((d) => d.isMe)
 
@@ -149,7 +160,9 @@ export default function TrendChart({ result, rolling, markers, colours }: Props)
             tick={{ fill: 'var(--muted)', fontSize: 12 }}
           />
           <YAxis
-            allowDecimals={false}
+            domain={[0, yTicks.at(-1) ?? 1]}
+            ticks={yTicks}
+            tickFormatter={(v: number) => formatCount(v)}
             width={36}
             tickLine={false}
             axisLine={false}
