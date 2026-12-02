@@ -1,3 +1,4 @@
+using System.Net;
 using BugTracker.Ado;
 using BugTracker.Core.Engine;
 using BugTracker.Core.Model;
@@ -109,8 +110,8 @@ public sealed class Scanner(TrackerStore store, IAdoClientFactory ado, TimeProvi
         await store.SaveScanStateAsync(merged with { BackfillCancelled = false });
     }
 
-    /// <summary>Stores the children of the bug's parent that are not stored yet, and fetches the revisions of its
-    /// story-type children whose stored history is behind. A bug with no parent has no siblings.</summary>
+    /// <summary>Stores every child of the bug's parent that is not stored yet, whatever its type, and fetches the
+    /// revisions of the story-type children whose stored history is behind. A bug with no parent has no siblings.</summary>
     public async Task LoadSiblingsAsync(int bugId, CancellationToken ct)
     {
         var session = new Session(ado.Create(), await store.GetSettingsAsync());
@@ -281,8 +282,18 @@ public sealed class Scanner(TrackerStore store, IAdoClientFactory ado, TimeProvi
         var storedRevs = await store.GetStoredRevsAsync();
         foreach (var item in items.OrderBy(i => i.Id))
         {
-            if (storedRevs.GetValueOrDefault(item.Id) >= item.Rev) continue;
-            var revisions = await session.FetchRevisionsAsync(item.Id, ct);
+            if (item.IsGone || storedRevs.GetValueOrDefault(item.Id) >= item.Rev) continue;
+            IReadOnlyList<AdoRevision> revisions;
+            try
+            {
+                revisions = await session.FetchRevisionsAsync(item.Id, ct);
+            }
+            catch (AdoRequestException e) when (e.Status == HttpStatusCode.NotFound)
+            {
+                // A deleted item answers 404. Left behind, it would be asked for, and fail, on every later scan.
+                await store.MarkGoneAsync([item.Id]);
+                continue;
+            }
             // People go in before the history: once the history is stored the item is no longer behind, so a scan
             // that fails later would never come back for them.
             var people = new List<(string Key, string DisplayName)>();

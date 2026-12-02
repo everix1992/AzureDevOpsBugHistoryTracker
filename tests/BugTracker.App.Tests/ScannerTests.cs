@@ -1,3 +1,4 @@
+using System.Net;
 using BugTracker.Ado;
 using BugTracker.Core.Model;
 using BugTracker.Data;
@@ -429,6 +430,75 @@ public sealed class ScannerTests
 
         Assert.Equal((ScanResult.Failed, f.Factory.RevisionsFailure.Message), (run.Result, run.Error));
         Assert.Equal(new ScanState(watermark, null, null, false, null), await f.Store.GetScanStateAsync());
+    }
+
+    [Fact]
+    public async Task GoneCause_IsNotRefetched()
+    {
+        using var f = await CreateAsync();
+        await f.SetWatermarkAsync(f.Today.AddDays(-7));
+        f.AddStory(100, parent: null, created: f.DaysAgo(20), developer: DevA, finished: f.DaysAgo(15));
+        f.AddBug(500, created: f.TodayAt(9), related: [100]);
+        // The first scan stores story 100 but fails before its history, so the stored history stays behind its rev.
+        f.Factory.RevisionsFailure = new AdoRequestException("Azure DevOps request failed with status 500.",
+            HttpStatusCode.InternalServerError);
+        var interrupted = await f.Scanner.RunRegularAsync(default);
+        f.Factory.RevisionsFailure = null;
+        f.Remove(100);
+        f.Time.Advance(TimeSpan.FromDays(1));
+        f.Ado.Calls.Clear();
+
+        var run = await f.Scanner.RunRegularAsync(default);
+
+        Assert.Equal(ScanResult.Failed, interrupted.Result);
+        Assert.Equal(ScanResult.Succeeded, run.Result);
+        Assert.True((await f.StoredItemsAsync())[100].IsGone);
+        Assert.Equal(0, (await f.Store.GetStoredRevsAsync())[100]);
+        Assert.DoesNotContain("GetRevisions:100", f.Ado.Calls);
+    }
+
+    [Fact]
+    public async Task RevisionsNotFound_MarksItemGoneAndScanSucceeds()
+    {
+        using var f = await CreateAsync();
+        await f.SetWatermarkAsync(f.Today.AddDays(-7));
+        f.AddStory(100, parent: null, created: f.DaysAgo(20), developer: DevA, finished: f.DaysAgo(15));
+        f.AddStory(101, parent: null, created: f.DaysAgo(20), developer: DevB, finished: f.DaysAgo(15));
+        f.AddBug(500, created: f.TodayAt(9), related: [100]);
+        f.AddBug(501, created: f.TodayAt(9), related: [101]);
+        f.Factory.RevisionsFailure = new AdoRequestException("Azure DevOps request failed with status 404.",
+            HttpStatusCode.NotFound);
+        f.Factory.RevisionsFailureItemId = 100;
+
+        var run = await f.Scanner.RunRegularAsync(default);
+
+        Assert.Equal(ScanResult.Succeeded, run.Result);
+        Assert.Equal(f.Today, (await f.Store.GetScanStateAsync()).Watermark);
+        Assert.True((await f.StoredItemsAsync())[100].IsGone);
+        Assert.Equal(3, (await f.Store.GetStoredRevsAsync())[101]);
+        Assert.Equal(AttributionStatus.NeedsReview, (await f.AttributionOfAsync(500)).Status);
+        Assert.Equal(AttributionStatus.Attributed, (await f.AttributionOfAsync(501)).Status);
+    }
+
+    [Fact]
+    public async Task RevisionsServerError_StillFailsScan()
+    {
+        using var f = await CreateAsync();
+        var watermark = f.Today.AddDays(-7);
+        await f.SetWatermarkAsync(watermark);
+        f.AddStory(100, parent: null, created: f.DaysAgo(20), developer: DevA, finished: f.DaysAgo(15));
+        f.AddStory(101, parent: null, created: f.DaysAgo(20), developer: DevB, finished: f.DaysAgo(15));
+        f.AddBug(500, created: f.TodayAt(9), related: [100]);
+        f.AddBug(501, created: f.TodayAt(9), related: [101]);
+        f.Factory.RevisionsFailure = new AdoRequestException("Azure DevOps request failed with status 500.",
+            HttpStatusCode.InternalServerError);
+        f.Factory.RevisionsFailureItemId = 100;
+
+        var run = await f.Scanner.RunRegularAsync(default);
+
+        Assert.Equal(ScanResult.Failed, run.Result);
+        Assert.Equal(watermark, (await f.Store.GetScanStateAsync()).Watermark);
+        Assert.False((await f.StoredItemsAsync())[100].IsGone);
     }
 
     [Fact]
