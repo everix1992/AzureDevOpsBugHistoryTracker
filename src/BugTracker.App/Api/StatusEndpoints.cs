@@ -57,14 +57,8 @@ public static class StatusEndpoints
     {
         var map = new StateMap(settings);
         var types = settings.BugTypes.Concat(settings.StoryTypes).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var snapshot = await store.LoadSnapshotAsync(settings);
-        var found = new HashSet<(string Type, string State)>();
-        foreach (var item in snapshot.Items.Values.Where(i => types.Contains(i.Type)))
-        {
-            if (map.Categorize(item.Type, item.State) is null) found.Add((item.Type, item.State));
-            foreach (var revision in snapshot.RevisionsByItem[item.Id])
-                if (map.Categorize(item.Type, revision.State) is null) found.Add((item.Type, revision.State));
-        }
+        var found = (await store.GetTypeStatesAsync())
+            .Where(p => types.Contains(p.Type) && map.Categorize(p.Type, p.State) is null);
         return found.OrderBy(f => f.Type, StringComparer.Ordinal).ThenBy(f => f.State, StringComparer.Ordinal)
             .Select(f => new UnmappedStateDto(f.Type, f.State)).ToList();
     }

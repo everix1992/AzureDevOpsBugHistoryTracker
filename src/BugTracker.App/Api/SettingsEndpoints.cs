@@ -84,7 +84,7 @@ public static class SettingsEndpoints
         var result = await coordinator.RunExclusiveAsync<(IResult? Refusal, bool BackfillSuggested)>(async c =>
         {
             var old = await store.GetSettingsAsync();
-            var hadData = (await store.LoadSnapshotAsync(old)).Items.Count > 0;
+            var hadData = await store.HasWorkItemsAsync();
             if (!string.Equals(old.ProjectUrl, settings.ProjectUrl, StringComparison.Ordinal) && hadData && !reset)
                 return (Results.Conflict(new
                 {

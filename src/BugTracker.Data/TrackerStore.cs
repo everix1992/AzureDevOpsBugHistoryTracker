@@ -170,6 +170,23 @@ public sealed class TrackerStore(IDbContextFactory<TrackerDbContext> factory)
         return SprintCalendar.Build(nodes, settings.IterationRootPath);
     }
 
+    /// <summary>Every distinct (type, state) pair on stored work items, and on stored revisions paired with their work
+    /// item's type. A revision whose item is not stored is left out. Pairs compare ordinally; no order is promised.
+    /// </summary>
+    public async Task<IReadOnlyList<(string Type, string State)>> GetTypeStatesAsync()
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        var fromItems = db.WorkItems.Select(w => new { w.Type, w.State });
+        var fromRevisions = db.Revisions.Join(db.WorkItems, r => r.WorkItemId, w => w.Id, (r, w) => new { w.Type, r.State });
+        return (await fromItems.Union(fromRevisions).ToListAsync()).Select(p => (p.Type, p.State)).ToList();
+    }
+
+    public async Task<bool> HasWorkItemsAsync()
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        return await db.WorkItems.AnyAsync();
+    }
+
     public async Task<Snapshot> LoadSnapshotAsync(TrackerSettings settings)
     {
         await using var db = await factory.CreateDbContextAsync();

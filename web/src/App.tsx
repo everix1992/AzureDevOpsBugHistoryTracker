@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { ApiError, getStatus } from './api/client'
 import type { StatusDto } from './api/types'
@@ -16,13 +16,17 @@ const SLOW_POLL_MS = 30_000
 function useStatus(fast: boolean) {
   const [status, setStatus] = useState<StatusDto | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const pending = useRef(0)
 
   const refresh = useCallback(async () => {
+    pending.current += 1
     try {
       setStatus(await getStatus())
       setError(null)
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'The Bug Tracker server is not answering.')
+    } finally {
+      pending.current -= 1
     }
   }, [])
 
@@ -32,7 +36,11 @@ function useStatus(fast: boolean) {
 
   const busy = fast || !!status?.scanning || (!!status?.backfill.pending && !status.backfill.cancelled)
   useEffect(() => {
-    const timer = setInterval(() => void refresh(), busy ? FAST_POLL_MS : SLOW_POLL_MS)
+    // A slow answer must not stack up polls behind it. An explicit refresh still goes out, since its caller wants an
+    // answer that reflects what it just changed.
+    const timer = setInterval(() => {
+      if (pending.current === 0) void refresh()
+    }, busy ? FAST_POLL_MS : SLOW_POLL_MS)
     return () => clearInterval(timer)
   }, [refresh, busy])
 

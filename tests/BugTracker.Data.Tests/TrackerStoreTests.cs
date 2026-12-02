@@ -350,4 +350,36 @@ public sealed class TrackerStoreTests : IDisposable
 
         Assert.Equal(state, await _store.GetScanStateAsync());
     }
+
+    [Fact]
+    public async Task TypeStates_AreDistinctPairsOfItemsAndTheirRevisions()
+    {
+        var story = Item(3, state: "New");
+        story.Type = "User Story";
+        await _store.UpsertWorkItemsAsync([Item(1, state: "Closed"), Item(2, state: "Closed"), story], []);
+        await _store.ReplaceRevisionsAsync(1,
+        [
+            Rev(1, 1) with { State = "New" }, Rev(1, 2) with { State = "closed" }, Rev(1, 3) with { State = "Closed" },
+        ]);
+        await _store.ReplaceRevisionsAsync(3, [Rev(3, 1) with { State = "Retired Coding" }, Rev(3, 2) with { State = "New" }]);
+        // A revision whose item is not stored has no type, so it is left out.
+        await _store.ReplaceRevisionsAsync(99, [Rev(99, 1) with { State = "Orphan" }]);
+
+        var pairs = await _store.GetTypeStatesAsync();
+
+        // The store promises no order, so the pairs are sorted here. Matching is ordinal: "closed" and "Closed" are two.
+        Assert.Equal(
+            [("Bug", "Closed"), ("Bug", "New"), ("Bug", "closed"), ("User Story", "Retired Coding"), ("User Story", "New")],
+            pairs.OrderBy(p => p.Type, StringComparer.Ordinal).ThenBy(p => p.State, StringComparer.Ordinal).ToList());
+    }
+
+    [Fact]
+    public async Task HasWorkItems_IsTrueOnceAnItemIsStored()
+    {
+        Assert.False(await _store.HasWorkItemsAsync());
+
+        await _store.UpsertWorkItemsAsync([Item(1)], []);
+
+        Assert.True(await _store.HasWorkItemsAsync());
+    }
 }
