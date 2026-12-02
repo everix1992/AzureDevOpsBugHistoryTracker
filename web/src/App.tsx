@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { ApiError, getStatus } from './api/client'
 import type { StatusDto } from './api/types'
 import NavBar from './components/NavBar'
+import ReviewPage from './pages/ReviewPage'
 import SettingsPage from './pages/SettingsPage'
 import SetupPage from './pages/SetupPage'
 
@@ -78,10 +79,7 @@ export function Shell() {
             path="/metrics"
             element={<Placeholder title="Metrics" text="Bugs caused per developer per sprint will be charted here." />}
           />
-          <Route
-            path="/review"
-            element={<Placeholder title="Review" text="Bugs waiting for a decision will be listed here." />}
-          />
+          <Route path="/review" element={<ReviewPage />} />
           <Route path="/settings" element={<SettingsPage status={status} refreshStatus={refresh} />} />
           <Route path="*" element={<Navigate to="/metrics" replace />} />
         </Routes>
