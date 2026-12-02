@@ -229,6 +229,36 @@ public class MetricsCalculatorTests
         Assert.Equal([1, 0], Points(r, DevA));
     }
 
+    private static MetricsResult RunOutOfOrderIds(int? from, int? to)
+    {
+        var nodes = new List<IterationNode>
+        {
+            new(30, @"Demo\A", "Sprint A", new DateOnly(2026, 3, 1), new DateOnly(2026, 3, 31)),
+            new(10, @"Demo\B", "Sprint B", new DateOnly(2026, 4, 1), new DateOnly(2026, 4, 30)),
+            new(20, @"Demo\C", "Sprint C", new DateOnly(2026, 5, 1), new DateOnly(2026, 5, 31)),
+        };
+        return MetricsCalculator.Compute([], SprintCalendar.Build(nodes, "Demo"), People(), Settings(), Q(from: from, to: to), Today);
+    }
+
+    [Fact]
+    public void Range_FollowsSprintDates_NotIterationIds()
+    {
+        Assert.Equal([30, 10], RunOutOfOrderIds(30, 10).Sprints.Select(s => s.SprintId));
+        Assert.Equal([10, 20], RunOutOfOrderIds(10, null).Sprints.Select(s => s.SprintId));
+        Assert.Equal([30, 10], RunOutOfOrderIds(null, 10).Sprints.Select(s => s.SprintId));
+    }
+
+    [Fact]
+    public void Range_IsEmpty_WhenFromIsAfterTo()
+        => Assert.Empty(RunOutOfOrderIds(20, 30).Sprints);
+
+    [Fact]
+    public void Range_IsEmpty_WhenAnEndpointIsNotInTheCalendar()
+    {
+        Assert.Empty(RunOutOfOrderIds(99, 20).Sprints);
+        Assert.Empty(RunOutOfOrderIds(30, 99).Sprints);
+    }
+
     [Fact]
     public void EmptyInput_ReturnsEmptyResult()
     {

@@ -20,9 +20,12 @@ public static class MetricsCalculator
             ? charted.TakeLast(Math.Max(0, settings.ProvisionalSprintCount)).Select(s => s.IterationId).ToHashSet()
             : [];
 
+        // Iteration ids need not follow sprint dates, so the range is by position in the calendar's date order.
+        var position = calendar.Sprints.Select((s, i) => (s.IterationId, i)).ToDictionary(x => x.IterationId, x => x.i);
+        var from = query.FromSprintId is null ? 0 : position.GetValueOrDefault(query.FromSprintId.Value, -1);
+        var to = query.ToSprintId is null ? calendar.Sprints.Count - 1 : position.GetValueOrDefault(query.ToSprintId.Value, -1);
         var inRange = charted
-            .Where(s => (query.FromSprintId is null || s.IterationId >= query.FromSprintId)
-                        && (query.ToSprintId is null || s.IterationId <= query.ToSprintId))
+            .Where(s => from >= 0 && to >= 0 && position[s.IterationId] >= from && position[s.IterationId] <= to)
             .ToList();
         var shown = window is { } n ? inRange.Where(s => s.Finish.AddDays(n) <= today).ToList() : inRange;
         var hidden = inRange.Count - shown.Count;
