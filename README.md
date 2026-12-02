@@ -80,6 +80,9 @@ dotnet run --project src/BugTracker.App -- --demo
 `npm --prefix web run dev` starts the Vite dev server with hot reload and forwards `/api` to `http://127.0.0.1:5088`.
 Run the app alongside it. The web tests run with `npm --prefix web test`.
 
+One test writes a throwaway entry to the real Windows Credential Manager, so it is skipped unless you set
+`BUGTRACKER_TEST_CREDMAN=1` before `dotnet test`.
+
 ## Run
 
 Start `BugTracker.App.exe`. It puts an icon in the notification area and serves the dashboard at

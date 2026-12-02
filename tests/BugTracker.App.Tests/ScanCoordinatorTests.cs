@@ -192,7 +192,7 @@ public sealed class ScanCoordinatorTests
         Assert.True(started);
     }
 
-    [Fact]
+    [CredentialManagerFact]
     public void WindowsCredentialStore_RoundTrip()
     {
         var store = new WindowsCredentialStore($"AzureDevOpsBugHistoryTracker:Test:{Guid.NewGuid()}");
