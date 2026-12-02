@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { fakeApi, makeSettings, makeStatus } from '../test/fakeApi'
-import { ApiError, getStatus, saveSettings, startScan, updatePerson } from './client'
+import { ApiError, getAdoStates, getStatus, saveSettings, startScan, updatePerson } from './client'
 
 describe('client', () => {
   it('GET sends no custom header', async () => {
@@ -35,6 +35,16 @@ describe('client', () => {
     const api = fakeApi({ 'POST /api/scan': () => ({ status: 202 }) })
 
     await startScan()
+
+    const init = api.fetchMock.mock.calls[0][1] as RequestInit
+    expect(init.method).toBe('POST')
+    expect(new Headers(init.headers).get('X-BugTracker')).toBe('1')
+  })
+
+  it('reads Azure DevOps states with a guarded POST', async () => {
+    const api = fakeApi({ 'POST /api/ado/states': [] })
+
+    await getAdoStates()
 
     const init = api.fetchMock.mock.calls[0][1] as RequestInit
     expect(init.method).toBe('POST')

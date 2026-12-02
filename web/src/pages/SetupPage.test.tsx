@@ -34,7 +34,7 @@ function freshRoutes(extra: Record<string, FakeRoute> = {}): Record<string, Fake
     'PUT /api/settings': (call) => ({
       body: { settings: (call.body as { settings: TrackerSettings }).settings, hasPat: true, backfillSuggested: false },
     }),
-    'GET /api/ado/states': STATES,
+    'POST /api/ado/states': STATES,
     ...extra,
   }
 }

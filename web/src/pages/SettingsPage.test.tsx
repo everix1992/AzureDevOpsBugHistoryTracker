@@ -18,7 +18,7 @@ function routes(extra: Record<string, FakeRoute> = {}): Record<string, FakeRoute
     'GET /api/scans': [],
     'GET /api/settings/reasons': [],
     'GET /api/people': [],
-    'GET /api/ado/states': [
+    'POST /api/ado/states': [
       {
         type: 'Bug',
         states: [
@@ -103,7 +103,7 @@ describe('SettingsPage', () => {
 
   it('historical states are marked', async () => {
     fakeApi(routes({
-      'GET /api/ado/states': [
+      'POST /api/ado/states': [
         {
           type: 'Bug',
           states: [

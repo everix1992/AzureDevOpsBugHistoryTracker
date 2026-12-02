@@ -118,8 +118,11 @@ export const startBackfill = () => request<BackfillDto>('POST', '/api/backfill/s
 export const testConnection = (body: ConnectionTestRequest) =>
   request<ConnectionTestDto>('POST', '/api/connection/test', body)
 
-/** States of every bug and story type, read from Azure DevOps with the stored URL and token. 409 until both are saved. */
-export const getAdoStates = () => request<TypeStatesDto[]>('GET', '/api/ado/states')
+/**
+ * States of every bug and story type, read from Azure DevOps with the stored URL and token. A POST because it calls
+ * Azure DevOps. 409 until both are saved; 502 when Azure DevOps refuses or cannot be reached.
+ */
+export const getAdoStates = () => request<TypeStatesDto[]>('POST', '/api/ado/states')
 
 /** Closing reasons found on stored bugs, sorted. */
 export const getReasons = () => request<string[]>('GET', '/api/settings/reasons')

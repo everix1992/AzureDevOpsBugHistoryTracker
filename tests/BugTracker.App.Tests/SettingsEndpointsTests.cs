@@ -53,6 +53,8 @@ public sealed class SettingsEndpointsTests
     private static async Task<JsonElement> BodyAsync(HttpResponseMessage response)
         => await response.Content.ReadFromJsonAsync<JsonElement>();
 
+    private static Task<HttpResponseMessage> StatesAsync(TestApp app) => app.Client.PostAsync("/api/ado/states", null);
+
     private static async Task<JsonElement> StatusAsync(TestApp app)
         => await app.Client.GetFromJsonAsync<JsonElement>("/api/status");
 
@@ -273,7 +275,7 @@ public sealed class SettingsEndpointsTests
             new Revision(10, 2, DateTime.UtcNow, Closed, null, null, "", null),
         ]);
 
-        var types = await app.Client.GetFromJsonAsync<JsonElement>("/api/ado/states");
+        var types = await BodyAsync(await StatesAsync(app));
 
         var story = types.EnumerateArray().Single(t => t.GetProperty("type").GetString() == StoryType)
             .GetProperty("states").EnumerateArray().ToDictionary(s => s.GetProperty("name").GetString()!,
@@ -437,7 +439,7 @@ public sealed class SettingsEndpointsTests
         app.Fixture.Ado.States[BugType] = [New, Closed];
         app.Fixture.Ado.States[StoryType] = [New];
 
-        var response = await app.Client.GetAsync("/api/ado/states");
+        var response = await StatesAsync(app);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(2, (await BodyAsync(response)).GetArrayLength());
@@ -448,7 +450,7 @@ public sealed class SettingsEndpointsTests
     {
         await using var app = await NewAppAsync(configured: false);
 
-        Assert.Equal(HttpStatusCode.Conflict, (await app.Client.GetAsync("/api/ado/states")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await StatesAsync(app)).StatusCode);
     }
 
     [Fact]
@@ -458,12 +460,76 @@ public sealed class SettingsEndpointsTests
         app.Fixture.Ado.States[BugType] = [New, Closed];
         app.Fixture.Ado.States[StoryType] = [New, Coding];
 
-        var types = (await app.Client.GetFromJsonAsync<JsonElement>("/api/ado/states")).EnumerateArray().ToList();
+        var types = (await BodyAsync(await StatesAsync(app))).EnumerateArray().ToList();
 
         Assert.Equal([BugType, StoryType], types.Select(t => t.GetProperty("type").GetString()));
         Assert.Equal([New, Closed],
             types[0].GetProperty("states").EnumerateArray().Select(s => s.GetProperty("name").GetString()));
         Assert.Equal([New, Coding],
             types[1].GetProperty("states").EnumerateArray().Select(s => s.GetProperty("name").GetString()));
+    }
+
+    [Fact]
+    public async Task States_OldGetRoute_DoesNotCallAzureDevOps()
+    {
+        await using var app = await NewAppAsync(configured: true);
+        using var noHeader = app.Create(withHeader: false);
+
+        var response = await noHeader.GetAsync("/api/ado/states");
+
+        Assert.Contains(response.StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
+        Assert.DoesNotContain(app.Fixture.Ado.Calls, c => c.StartsWith("GetStates", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task States_WaitsForTheScanGate()
+    {
+        await using var app = await NewAppAsync(configured: true);
+        app.Fixture.Ado.States[BugType] = [New];
+        var release = new TaskCompletionSource();
+        var holder = app.Coordinator.RunExclusiveAsync(async _ =>
+        {
+            await release.Task;
+            return true;
+        }, default);
+
+        var request = StatesAsync(app);
+        await Task.Delay(200);
+        Assert.False(request.IsCompleted);
+        Assert.DoesNotContain(app.Fixture.Ado.Calls, c => c.StartsWith("GetStates", StringComparison.Ordinal));
+
+        release.SetResult();
+        await holder;
+        Assert.Equal(HttpStatusCode.OK, (await request.WaitAsync(TimeSpan.FromSeconds(30))).StatusCode);
+    }
+
+    public static TheoryData<Exception> TransportFailures => new()
+    {
+        new HttpRequestException($"connection refused while using {Pat}"),
+        new TaskCanceledException($"timed out while using {Pat}"),
+    };
+
+    [Theory]
+    [MemberData(nameof(TransportFailures))]
+    public async Task States_TransportFailure_Is502WithFixedMessage(Exception failure)
+    {
+        await using var app = await NewAppAsync(configured: true);
+        app.Fixture.Ado.FailWith = failure;
+
+        var response = await StatesAsync(app);
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.Equal("Azure DevOps could not be reached.", JsonDocument.Parse(text).RootElement.GetProperty("error").GetString());
+        Assert.DoesNotContain(Pat, text);
+    }
+
+    [Fact]
+    public async Task States_RequestFailure_Is502()
+    {
+        await using var app = await NewAppAsync(configured: true);
+        app.Fixture.Ado.FailWith = new AdoRequestException("HTTP 500");
+
+        Assert.Equal(HttpStatusCode.BadGateway, (await StatesAsync(app)).StatusCode);
     }
 }

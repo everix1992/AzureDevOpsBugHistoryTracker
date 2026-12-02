@@ -40,7 +40,7 @@ public static class SettingsEndpoints
 
         api.MapPost("/api/connection/test", TestConnectionAsync);
 
-        api.MapGet("/api/ado/states", StatesAsync);
+        api.MapPost("/api/ado/states", StatesAsync);
 
         api.MapGet("/api/settings/reasons", async (TrackerStore store) =>
         {
@@ -166,41 +166,52 @@ public static class SettingsEndpoints
         return message.Replace(pat, "***", StringComparison.Ordinal).Replace(basic, "***", StringComparison.Ordinal);
     }
 
+    // A POST, so a cross-site page cannot trigger it, and run through the scan gate, so its client never overlaps a
+    // scan's paced requests.
     private static async Task<IResult> StatesAsync(TrackerStore store, ICredentialStore credentials,
-        IAdoClientFactory factory, CancellationToken ct)
-    {
-        var settings = await store.GetSettingsAsync();
-        if (!AdoUrl.IsAllowedProjectUrl(settings.ProjectUrl) || !HasPat(credentials))
-            return Results.Conflict(new { error = "A project URL and a token are needed first." });
+        IAdoClientFactory factory, ScanCoordinator coordinator, CancellationToken ct)
+        => await coordinator.RunExclusiveAsync(async c =>
+        {
+            var settings = await store.GetSettingsAsync();
+            if (!AdoUrl.IsAllowedProjectUrl(settings.ProjectUrl) || !HasPat(credentials))
+                return Results.Conflict(new { error = "A project URL and a token are needed first." });
 
-        var snapshot = await store.LoadSnapshotAsync(settings);
-        var result = new List<TypeStatesDto>();
-        try
-        {
-            var client = factory.Create();
-            foreach (var type in settings.BugTypes.Concat(settings.StoryTypes).Distinct(StringComparer.OrdinalIgnoreCase))
+            var snapshot = await store.LoadSnapshotAsync(settings);
+            var result = new List<TypeStatesDto>();
+            try
             {
-                var live = await client.GetStatesAsync(type, ct);
-                var known = live.ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var historical = new SortedSet<string>(StringComparer.Ordinal);
-                foreach (var item in snapshot.Items.Values.Where(i => string.Equals(i.Type, type, StringComparison.OrdinalIgnoreCase)))
+                var client = factory.Create();
+                foreach (var type in settings.BugTypes.Concat(settings.StoryTypes)
+                             .Distinct(StringComparer.OrdinalIgnoreCase))
                 {
-                    historical.Add(item.State);
-                    historical.UnionWith(snapshot.RevisionsByItem[item.Id].Select(r => r.State));
+                    var live = await client.GetStatesAsync(type, c);
+                    var known = live.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    var historical = new SortedSet<string>(StringComparer.Ordinal);
+                    foreach (var item in snapshot.Items.Values.Where(i =>
+                                 string.Equals(i.Type, type, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        historical.Add(item.State);
+                        historical.UnionWith(snapshot.RevisionsByItem[item.Id].Select(r => r.State));
+                    }
+                    result.Add(new TypeStatesDto(type, live.Select(s => new StateDto(s, false))
+                        .Concat(historical.Where(s => !known.Contains(s)).Select(s => new StateDto(s, true))).ToList()));
                 }
-                result.Add(new TypeStatesDto(type, live.Select(s => new StateDto(s, false))
-                    .Concat(historical.Where(s => !known.Contains(s)).Select(s => new StateDto(s, true))).ToList()));
             }
-        }
-        catch (AdoAuthenticationException)
-        {
-            return Results.Json(new { error = "Azure DevOps rejected the token." }, statusCode: StatusCodes.Status502BadGateway);
-        }
-        catch (AdoRequestException)
-        {
-            return Results.Json(new { error = "The request to Azure DevOps failed." },
-                statusCode: StatusCodes.Status502BadGateway);
-        }
-        return Results.Ok(result);
-    }
+            catch (AdoAuthenticationException)
+            {
+                return BadGateway("Azure DevOps rejected the token.");
+            }
+            catch (AdoRequestException)
+            {
+                return BadGateway("The request to Azure DevOps failed.");
+            }
+            catch (Exception e) when (e is HttpRequestException || (e is TaskCanceledException && !ct.IsCancellationRequested))
+            {
+                return BadGateway("Azure DevOps could not be reached.");
+            }
+            return Results.Ok(result);
+        }, ct);
+
+    private static IResult BadGateway(string error)
+        => Results.Json(new { error }, statusCode: StatusCodes.Status502BadGateway);
 }

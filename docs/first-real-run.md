@@ -57,8 +57,9 @@ $app = 'http://127.0.0.1:5088'
 
 When you are done, clear them: `Remove-Item Env:ADO_PAT; Remove-Variable h`.
 
-The app's own read endpoints (`$app/api/...`) need no header. They only read the local database and never call Azure
-DevOps.
+The app's own GET endpoints (`$app/api/...`) need no header. They only read the local database and never call Azure
+DevOps. Everything that calls Azure DevOps is a POST, including the state list on the settings page
+(`POST $app/api/ado/states`), so it needs the `X-BugTracker: 1` header and waits for any running scan to finish.
 
 ### Choosing a tracking start date
 
