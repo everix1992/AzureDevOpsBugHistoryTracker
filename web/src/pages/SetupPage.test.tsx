@@ -172,9 +172,11 @@ describe('SetupPage', () => {
     expect(await screen.findByText(/Scanning/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Choose developers' })).not.toBeInTheDocument()
 
+    // Still scanning: history months run straight after the first scan, so a recorded run is what counts.
     view.rerender(makeStatus({
       configured: true,
       hasPat: true,
+      scanning: true,
       lastScan: {
         id: 1, kind: 'Regular', startedUtc: '2026-12-01T10:00:00Z', finishedUtc: '2026-12-01T10:01:00Z',
         result: 'Succeeded', itemsFetched: 12, revisionsFetched: 30, error: null, detail: null,
