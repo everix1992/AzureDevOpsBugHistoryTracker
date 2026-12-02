@@ -16,6 +16,35 @@
     <UseWindowsForms>true</UseWindowsForms>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <WebProjectDirectory>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..\web'))</WebProjectDirectory>
+  </PropertyGroup>
+
+  <!-- A Release build (and so `dotnet publish -c Release`) builds the web app first, into wwwroot. It hooks BeforeBuild,
+       not Publish: wwwroot files are collected while building, so a target that ran at publish time would be too late.
+       Debug builds never run npm and do not need wwwroot. `npm ci` runs only when package-lock.json is newer than the
+       copy npm keeps in node_modules, so an unchanged install is not repeated. -->
+  <Target Name="InstallWebPackages" Condition="'$(Configuration)' == 'Release'"
+          Inputs="$(WebProjectDirectory)\package-lock.json"
+          Outputs="$(WebProjectDirectory)\node_modules\.package-lock.json">
+    <Exec Command="npm ci" WorkingDirectory="$(WebProjectDirectory)" />
+  </Target>
+
+  <Target Name="BuildWebApp" BeforeTargets="BeforeBuild" DependsOnTargets="InstallWebPackages"
+          Condition="'$(Configuration)' == 'Release'">
+    <Exec Command="npm run build" WorkingDirectory="$(WebProjectDirectory)" />
+    <!-- The SDK globbed wwwroot when the project was loaded, before this build replaced it, so it may list files of the
+         previous web build that no longer exist (the names carry content hashes). A wildcard Remove inside a target
+         only matches files that exist, so the old items are picked out by path instead. Then the files are taken as
+         they are now. -->
+    <ItemGroup>
+      <_PreviousWebBuildFile Include="@(Content)"
+                             Condition="$([System.String]::Copy('%(Content.FullPath)').StartsWith('$(MSBuildProjectDirectory)\wwwroot\', System.StringComparison.OrdinalIgnoreCase))" />
+      <Content Remove="@(_PreviousWebBuildFile)" />
+      <Content Include="wwwroot\**" ExcludeFromSingleFile="true" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
   <!-- The host serves wwwroot from the exe's directory (ContentRootPath is AppContext.BaseDirectory). Publish already
        carries the web build there; this puts it next to the build output too, so `dotnet run` serves the UI. The
        directory is replaced, not merged, because the web build's file names change with every build. -->
