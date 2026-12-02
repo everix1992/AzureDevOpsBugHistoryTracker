@@ -16,4 +16,15 @@
     <UseWindowsForms>true</UseWindowsForms>
   </PropertyGroup>
 
+  <!-- The host serves wwwroot from the exe's directory (ContentRootPath is AppContext.BaseDirectory). Publish already
+       carries the web build there; this puts it next to the build output too, so `dotnet run` serves the UI. The
+       directory is replaced, not merged, because the web build's file names change with every build. -->
+  <Target Name="CopyWebBuildToOutput" AfterTargets="Build">
+    <ItemGroup>
+      <WebBuildFile Include="$(MSBuildProjectDirectory)\wwwroot\**\*" />
+    </ItemGroup>
+    <RemoveDir Directories="$(OutDir)wwwroot" />
+    <Copy SourceFiles="@(WebBuildFile)" DestinationFiles="@(WebBuildFile->'$(OutDir)wwwroot\%(RecursiveDir)%(Filename)%(Extension)')" />
+  </Target>
+
 </Project>

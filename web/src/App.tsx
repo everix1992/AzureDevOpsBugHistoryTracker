@@ -1,122 +1,108 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { useCallback, useEffect, useState } from 'react'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
+import { ApiError, getStatus } from './api/client'
+import type { StatusDto } from './api/types'
+import NavBar from './components/NavBar'
+import SettingsPage from './pages/SettingsPage'
+import SetupPage from './pages/SetupPage'
 
-function App() {
-  const [count, setCount] = useState(0)
+const FAST_POLL_MS = 2_000
+const SLOW_POLL_MS = 30_000
+
+function useStatus(fast: boolean) {
+  const [status, setStatus] = useState<StatusDto | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const refresh = useCallback(async () => {
+    try {
+      setStatus(await getStatus())
+      setError(null)
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'The Bug Tracker server is not answering.')
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const busy = fast || !!status?.scanning || (!!status?.backfill.pending && !status.backfill.cancelled)
+  useEffect(() => {
+    const timer = setInterval(() => void refresh(), busy ? FAST_POLL_MS : SLOW_POLL_MS)
+    return () => clearInterval(timer)
+  }, [refresh, busy])
+
+  return { status, error, refresh }
+}
+
+/** Everything inside the router; tests render it in a MemoryRouter. */
+export function Shell() {
+  const [finishingSetup, setFinishingSetup] = useState(false)
+  const { status, error, refresh } = useStatus(finishingSetup)
+
+  if (!status) {
+    return (
+      <main className="page page--center">
+        {error ? (
+          <div className="notice notice--bad" role="alert">
+            <p>{error} It runs on this computer: start Bug Tracker, then try again.</p>
+            <button type="button" className="button button--small" onClick={() => void refresh()}>
+              Try again
+            </button>
+          </div>
+        ) : (
+          <p className="muted">Loading…</p>
+        )}
+      </main>
+    )
+  }
+
+  if (!status.configured || finishingSetup) {
+    return (
+      <SetupPage
+        status={status}
+        refreshStatus={refresh}
+        onConfigured={() => setFinishingSetup(true)}
+        onDone={() => setFinishingSetup(false)}
+      />
+    )
+  }
 
   return (
     <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
+      <NavBar status={status} refreshStatus={refresh} />
+      <main className="page">
+        <Routes>
+          <Route path="/" element={<Navigate to="/metrics" replace />} />
+          <Route
+            path="/metrics"
+            element={<Placeholder title="Metrics" text="Bugs caused per developer per sprint will be charted here." />}
+          />
+          <Route
+            path="/review"
+            element={<Placeholder title="Review" text="Bugs waiting for a decision will be listed here." />}
+          />
+          <Route path="/settings" element={<SettingsPage status={status} refreshStatus={refresh} />} />
+          <Route path="*" element={<Navigate to="/metrics" replace />} />
+        </Routes>
+      </main>
     </>
   )
 }
 
-export default App
+function Placeholder({ title, text }: { title: string; text: string }) {
+  return (
+    <section className="placeholder">
+      <h1>{title}</h1>
+      <p className="muted">{text}</p>
+    </section>
+  )
+}
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <Shell />
+    </BrowserRouter>
+  )
+}
