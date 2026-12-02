@@ -152,7 +152,7 @@ run, so stop a running copy before starting a demo.
   followed.
 - **Local only.** The web server listens on `127.0.0.1` only. It refuses requests whose `Host` is not `localhost`
   or `127.0.0.1`, and any request other than GET that lacks the app's `X-BugTracker: 1` header. GET requests only
-  read the local database and never call Azure DevOps; everything that does call it is a POST. Together these stop
+  read the local database and never call Azure DevOps. Together these stop
   a web page on another site from driving it. It also forbids being framed (`frame-ancestors 'none'`).
 - **No sign-in.** Another Windows account on the same machine could reach the dashboard. The app is meant for a
   single-user machine, where any program running as you can already read the database and the stored PAT.
