@@ -178,4 +178,17 @@ describe('SettingsPage', () => {
     await waitFor(() => expect(api.callsTo('POST', '/api/backfill/cancel')).toHaveLength(1))
     expect(screen.getByRole('link', { name: /Export review log/ })).toHaveAttribute('href', '/api/review/export')
   })
+
+  it('reports failed reasons and scan log fetches instead of showing them as empty', async () => {
+    fakeApi(routes({
+      'GET /api/settings/reasons': () => ({ status: 500, body: { error: 'Reasons failed.' } }),
+      'GET /api/scans': () => ({ status: 500, body: { error: 'Scans failed.' } }),
+    }))
+    renderSettings()
+
+    expect(await screen.findByText(/Reasons failed\./)).toBeInTheDocument()
+    expect(await screen.findByText(/Scans failed\./)).toBeInTheDocument()
+    expect(screen.queryByText(/No closing reasons found/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/No scans have run yet/)).not.toBeInTheDocument()
+  })
 })

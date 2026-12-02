@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
-import type { StatusDto, TrackerSettings } from '../api/types'
+import type { ScanRun, StatusDto, TrackerSettings } from '../api/types'
 import { DEMO_PROJECT_URL, fakeApi, makeSettings, makeStatus, type FakeRoute } from '../test/fakeApi'
 import SetupPage from './SetupPage'
 
@@ -141,7 +141,9 @@ describe('SetupPage', () => {
   })
 
   it('ends by starting a scan and offers developers once it has finished', async () => {
+    let runs: ScanRun[] = []
     const api = fakeApi(freshRoutes({
+      'GET /api/scans': () => ({ body: runs }),
       'GET /api/people': [
         { key: 'dev-a@example.test', displayName: 'Developer A', isDeveloper: false, isActive: true, isMe: false, seenInDevelopment: true },
       ],
@@ -150,15 +152,7 @@ describe('SetupPage', () => {
     const user = userEvent.setup()
     const view = renderSetup(makeStatus(), { onConfigured })
 
-    await passConnectionAndStartDate(user)
-    for (const { type, states } of STATES) {
-      for (const state of states) {
-        await user.selectOptions(await screen.findByRole('combobox', { name: `${type}: ${state.name}` }), 'New')
-      }
-    }
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    await user.type(await screen.findByLabelText('Iteration root'), 'Demo')
-    await user.click(screen.getByRole('button', { name: 'Save and start scan' }))
+    await completeWizard(user)
 
     await waitFor(() => expect(api.callsTo('PUT', '/api/settings')).toHaveLength(2))
     const final = api.callsTo('PUT', '/api/settings')[1].body as { settings: TrackerSettings; pat?: string | null }
@@ -172,17 +166,74 @@ describe('SetupPage', () => {
     expect(await screen.findByText(/Scanning/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Choose developers' })).not.toBeInTheDocument()
 
-    // Still scanning: history months run straight after the first scan, so a recorded run is what counts.
-    view.rerender(makeStatus({
-      configured: true,
-      hasPat: true,
-      scanning: true,
-      lastScan: {
-        id: 1, kind: 'Regular', startedUtc: '2026-12-01T10:00:00Z', finishedUtc: '2026-12-01T10:01:00Z',
-        result: 'Succeeded', itemsFetched: 12, revisionsFetched: 30, error: null, detail: null,
-      },
-    }))
+    // Still scanning: history months run straight after the first scan, so a recorded regular run is what counts.
+    runs = [scanRun(1, 'Regular', 'Succeeded')]
+    view.rerender(configuredStatus(runs[0], true))
     await user.click(await screen.findByRole('button', { name: 'Choose developers' }))
     expect(await screen.findByText('Developer A')).toBeInTheDocument()
   })
+
+  it('offers developers when a history month fails after a good first scan', async () => {
+    const runs = [scanRun(2, 'Backfill', 'Failed', 'History month failed.'), scanRun(1, 'Regular', 'Succeeded')]
+    fakeApi(freshRoutes({ 'GET /api/scans': runs }))
+    const user = userEvent.setup()
+    const view = renderSetup()
+
+    await completeWizard(user)
+    view.rerender(configuredStatus(runs[0], true))
+
+    expect(await screen.findByRole('button', { name: 'Choose developers' })).toBeInTheDocument()
+    expect(screen.queryByText(/did not finish/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('shows a failed first scan, then a scanning state after Scan again', async () => {
+    let runs = [scanRun(1, 'Regular', 'Failed', 'Azure DevOps answered 500.')]
+    const api = fakeApi(freshRoutes({
+      'GET /api/scans': () => ({ body: runs }),
+      'POST /api/scan': () => ({ status: 202 }),
+    }))
+    const user = userEvent.setup()
+    const view = renderSetup()
+
+    await completeWizard(user)
+    view.rerender(configuredStatus(runs[0]))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('The first scan did not finish: Azure DevOps answered 500.')
+    expect(screen.queryByRole('button', { name: 'Choose developers' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Scan again' }))
+
+    expect(api.callsTo('POST', '/api/scan')).toHaveLength(1)
+    expect(await screen.findByText(/Scanning Azure DevOps/)).toBeInTheDocument()
+    expect(screen.queryByText(/did not finish/)).not.toBeInTheDocument()
+
+    runs = [scanRun(2, 'Regular', 'Succeeded'), ...runs]
+    view.rerender(configuredStatus(runs[0]))
+    expect(await screen.findByRole('button', { name: 'Choose developers' })).toBeInTheDocument()
+  })
 })
+
+function scanRun(id: number, kind: ScanRun['kind'], result: ScanRun['result'], error: string | null = null): ScanRun {
+  return {
+    id, kind, result, error, detail: null,
+    startedUtc: '2026-12-01T10:00:00Z', finishedUtc: '2026-12-01T10:01:00Z', itemsFetched: 12, revisionsFetched: 30,
+  }
+}
+
+function configuredStatus(lastScan: ScanRun, scanning = false): StatusDto {
+  return makeStatus({ configured: true, hasPat: true, scanning, lastScan })
+}
+
+async function completeWizard(user: ReturnType<typeof userEvent.setup>) {
+  await passConnectionAndStartDate(user)
+  for (const { type, states } of STATES) {
+    for (const state of states) {
+      await user.selectOptions(await screen.findByRole('combobox', { name: `${type}: ${state.name}` }), 'New')
+    }
+  }
+  await user.click(screen.getByRole('button', { name: 'Next' }))
+  await user.type(await screen.findByLabelText('Iteration root'), 'Demo')
+  await user.click(screen.getByRole('button', { name: 'Save and start scan' }))
+  await screen.findByRole('heading', { name: 'First scan' })
+}

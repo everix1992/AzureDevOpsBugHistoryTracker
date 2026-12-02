@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
-import { ApiError, getAdoStates, getSettings, saveSettings, startScan } from '../api/client'
-import type { StatusDto, TrackerSettings, TypeStatesDto } from '../api/types'
+import { ApiError, getAdoStates, getScans, getSettings, saveSettings, startScan } from '../api/client'
+import type { ScanRun, StatusDto, TrackerSettings, TypeStatesDto } from '../api/types'
 import ConnectionForm, { type ConnectionValue } from '../components/ConnectionForm'
 import DeveloperPicker from '../components/DeveloperPicker'
 import ScopeEditor, { type ScopeValue } from '../components/ScopeEditor'
@@ -63,6 +63,11 @@ export default function SetupPage({ status, refreshStatus, onConfigured, onDone 
   })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [runs, setRuns] = useState<ScanRun[] | null>(null)
+  const [runsError, setRunsError] = useState<string | null>(null)
+  const [runsRequest, setRunsRequest] = useState(0)
+  /** The newest regular run when "Scan again" was pressed; its failure is stale until a newer one is recorded. */
+  const [retryAfterRunId, setRetryAfterRunId] = useState<number | null>(null)
 
   useEffect(() => {
     let live = true
@@ -89,6 +94,24 @@ export default function SetupPage({ status, refreshStatus, onConfigured, onDone 
       live = false
     }
   }, [])
+
+  // Status carries only the latest run of any kind, and history months run straight after the regular scan, so the
+  // first scan is judged from the run list.
+  const lastScanId = status.lastScan?.id
+  useEffect(() => {
+    if (step !== 'scan' || lastScanId === undefined) return
+    let live = true
+    getScans()
+      .then((list) => {
+        if (!live) return
+        setRuns(list)
+        setRunsError(null)
+      })
+      .catch((e: unknown) => live && setRunsError(errorText(e, 'The scan log could not be read.')))
+    return () => {
+      live = false
+    }
+  }, [step, lastScanId, runsRequest])
 
   function go(next: Step) {
     setError(null)
@@ -159,7 +182,13 @@ export default function SetupPage({ status, refreshStatus, onConfigured, onDone 
 
   const scanAgain = () =>
     run(async () => {
-      await startScan()
+      setRetryAfterRunId(latestRegular?.id ?? 0)
+      try {
+        await startScan()
+      } catch (e) {
+        setRetryAfterRunId(null)
+        throw e
+      }
       await refreshStatus()
     }, 'The scan could not be started.')
 
@@ -171,10 +200,11 @@ export default function SetupPage({ status, refreshStatus, onConfigured, onDone 
   const stepIndex = STEPS.findIndex((s) => s.id === step)
   const rows = adoStates ?? []
   const unsorted = countUnsorted(rows, mapping)
-  const last = status.lastScan
-  // A run is recorded only when it ends, so any recorded run means the first scan has finished. Scanning may stay
-  // true afterwards while history months are read.
-  const scanFinished = last !== null
+  const regularRuns = (runs ?? []).filter((r) => r.kind === 'Regular')
+  const latestRegular: ScanRun | undefined = regularRuns[0]
+  const firstGoodRun = regularRuns.find((r) => r.result === 'Succeeded')
+  const retrying = retryAfterRunId !== null && (latestRegular?.id ?? 0) <= retryAfterRunId
+  const regularFailed = !firstGoodRun && !retrying && latestRegular !== undefined
 
   return (
     <div className="setup">
@@ -319,19 +349,27 @@ export default function SetupPage({ status, refreshStatus, onConfigured, onDone 
           {step === 'scan' && (
             <>
               <h1 id="setup-step-title">First scan</h1>
-              {!scanFinished && (
+              {runsError && (
+                <div className="notice notice--bad" role="alert">
+                  <p>{runsError}</p>
+                  <button type="button" className="button button--small" onClick={() => setRunsRequest((n) => n + 1)}>
+                    Try again
+                  </button>
+                </div>
+              )}
+              {!firstGoodRun && !regularFailed && (
                 <p className="lead scan-wait">
                   <span className="scan-dot scan-dot--busy" aria-hidden="true" />
-                  {status.scanning
+                  {status.scanning || retrying
                     ? 'Scanning Azure DevOps. This page moves on when the scan finishes.'
                     : 'Waiting for the first scan to start.'}
                 </p>
               )}
-              {scanFinished && last.result === 'Succeeded' && (
+              {firstGoodRun && (
                 <>
                   <p className="lead">
-                    The first scan has finished. The latest run read {last.itemsFetched} work items and{' '}
-                    {last.revisionsFetched} revisions.
+                    The first scan has finished. It read {firstGoodRun.itemsFetched} work items and{' '}
+                    {firstGoodRun.revisionsFetched} revisions.
                   </p>
                   {startDate < today && (
                     <p className="hint">
@@ -346,10 +384,10 @@ export default function SetupPage({ status, refreshStatus, onConfigured, onDone 
                   </StepButtons>
                 </>
               )}
-              {scanFinished && last.result !== 'Succeeded' && (
+              {regularFailed && (
                 <>
                   <p className="notice notice--bad" role="alert">
-                    The first scan did not finish{last.error ? `: ${last.error}` : '.'}
+                    The first scan did not finish{latestRegular.error ? `: ${latestRegular.error}` : '.'}
                   </p>
                   <StepButtons>
                     <button type="button" className="button" onClick={() => done('/settings')}>

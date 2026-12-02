@@ -91,7 +91,9 @@ export default function SettingsPage({ status, refreshStatus }: Props) {
   const [pat, setPat] = useState('')
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reasons, setReasons] = useState<string[]>([])
+  const [reasonsError, setReasonsError] = useState<string | null>(null)
   const [scans, setScans] = useState<ScanRun[]>([])
+  const [scansError, setScansError] = useState<string | null>(null)
   const [adoStates, setAdoStates] = useState<TypeStatesDto[] | null>(null)
   const [adoError, setAdoError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -112,10 +114,7 @@ export default function SettingsPage({ status, refreshStatus }: Props) {
       .catch((e: unknown) => live && setLoadError(errorText(e, 'The settings could not be read.')))
     getReasons()
       .then((list) => live && setReasons(list))
-      .catch(() => {})
-    getScans()
-      .then((list) => live && setScans(list))
-      .catch(() => {})
+      .catch((e: unknown) => live && setReasonsError(errorText(e, 'The closing reasons could not be read.')))
     getAdoStates()
       .then((list) => live && setAdoStates(list))
       .catch((e: unknown) => live && setAdoError(errorText(e, 'Azure DevOps could not be reached.')))
@@ -126,11 +125,14 @@ export default function SettingsPage({ status, refreshStatus }: Props) {
 
   const lastScanId = status.lastScan?.id
   useEffect(() => {
-    if (lastScanId === undefined) return
     let live = true
     getScans()
-      .then((list) => live && setScans(list))
-      .catch(() => {})
+      .then((list) => {
+        if (!live) return
+        setScans(list)
+        setScansError(null)
+      })
+      .catch((e: unknown) => live && setScansError(errorText(e, 'The scan log could not be read.')))
     return () => {
       live = false
     }
@@ -395,7 +397,12 @@ export default function SettingsPage({ status, refreshStatus }: Props) {
           <fieldset className="fieldset">
             <legend>Not-a-defect reasons</legend>
             <p className="hint">A bug closed with one of these reasons is not counted.</p>
-            {knownReasons.length === 0 && (
+            {reasonsError && (
+              <p className="notice notice--bad" role="alert">
+                {reasonsError}
+              </p>
+            )}
+            {!reasonsError && knownReasons.length === 0 && (
               <p className="muted">No closing reasons found on stored bugs yet. They appear after a scan.</p>
             )}
             <ul className="checks">
@@ -472,7 +479,12 @@ export default function SettingsPage({ status, refreshStatus }: Props) {
         </Section>
 
         <Section id="scan-log" title="Scan log">
-          <ScanLog scans={scans} />
+          {scansError && (
+            <p className="notice notice--bad" role="alert">
+              {scansError}
+            </p>
+          )}
+          {!(scansError && scans.length === 0) && <ScanLog scans={scans} />}
         </Section>
 
         <Section id="review-log" title="Review log">
