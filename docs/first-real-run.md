@@ -399,11 +399,11 @@ reason.
 | 1 | Waits in the first history scan at 120/min; headers Azure DevOps sends | Passed (2026-12-02). A: the first history scan finished with every scan-log row Succeeded and none throttled. B: an ordinary call sent only `X-RateLimit-Cost` (about 0.006 TSTU), which is expected well below the threshold. | None |
 | 2 | Link changes move the bug's changed date (from the bug / from the story / removals) | (b), 2026-12-02. An update that only adds a Related link has no `System.ChangedDate` and leaves "Updated by" unchanged, so hourly scans miss it and the daily reconcile picks it up within a day. Not checked from the story's side or for removals, which would not change the outcome. | None: a day's delay is acceptable for per-sprint counts |
 | 3 | Day-precision queries with one-day overlap miss nothing | | |
-| 4 | Every sprint listed with the right dates | Passed (2026-12-02). The list also holds sprints from before the tracking start and a dated one-off iteration that should not count; see "Choosing which iterations count" in `docs/follow-ups.md`. | None yet |
+| 4 | Every sprint listed with the right dates | Passed (2026-12-02). The list also holds sprints from before the tracking start and a dated one-off iteration that should not count; see the pre-tracking sprints and one-off iterations items in `docs/follow-ups.md`. | None yet |
 | 5 | Sprints under the root form one sequence | Passed (2026-12-02). No overlapping sprints. Sprint dates leave gaps between some sprints; see the gap note in `docs/follow-ups.md`. | None |
 | 6 | Revisions carry an iteration id that survives a move | Failed (2026-12-04): neither revisions nor the work item return `System.IterationId`, only `System.IterationPath`. Finished sprints are moved under an archive iteration but not renamed. | Without an id, a revision now matches the sprint with the same path, then the one sprint with the path's last segment as its name (`SprintCalendar.ForIteration`), before the date fallback. |
-| 7 | States listed for each type | | |
-| 8 | Histories over 200 revisions page correctly | | |
+| 7 | States listed for each type | Passed (2026-12-04) | None |
+| 8 | Histories over 200 revisions page correctly | Passed (2026-12-04) | None |
 | 9 | Assignee key is a stable identity id | | |
 | 10 | Moved or retyped items do not break the scan | | |
 
