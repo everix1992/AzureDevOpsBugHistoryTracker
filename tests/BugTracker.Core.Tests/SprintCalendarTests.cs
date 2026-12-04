@@ -24,6 +24,45 @@ public class SprintCalendarTests
     }
 
     [Fact]
+    public void ForIteration_PrefersTheId()
+    {
+        var cal = SprintCalendar.Build(Nodes(), "Demo");
+        Assert.Equal(3, cal.ForIteration(3, @"Demo\Past\2026-01")!.IterationId);
+    }
+
+    [Fact]
+    public void ForIteration_MatchesThePathWhenThereIsNoId()
+    {
+        var cal = SprintCalendar.Build(Nodes(), "Demo");
+        Assert.Equal(3, cal.ForIteration(null, @"demo\2026-02")!.IterationId);
+    }
+
+    [Fact]
+    public void ForIteration_MatchesTheNameOfASprintMovedSince()
+    {
+        var cal = SprintCalendar.Build(Nodes(), "Demo");
+        Assert.Equal(2, cal.ForIteration(null, @"Demo\2026-01")!.IterationId);
+    }
+
+    [Fact]
+    public void ForIteration_SkipsANameTwoSprintsShare()
+    {
+        var nodes = Nodes();
+        nodes.Add(N(7, @"Demo\Team B\2026-02", "2026-02", D(2026, 2, 1), D(2026, 2, 28)));
+        var cal = SprintCalendar.Build(nodes, "Demo");
+        Assert.Null(cal.ForIteration(null, @"Demo\Old\2026-02"));
+        Assert.Equal(3, cal.ForIteration(null, @"Demo\2026-02")!.IterationId);
+    }
+
+    [Fact]
+    public void ForIteration_IsNullForAnUndatedIteration()
+    {
+        var cal = SprintCalendar.Build(Nodes(), "Demo");
+        Assert.Null(cal.ForIteration(null, @"Demo\ProjectX"));
+        Assert.Null(cal.ForIteration(null, ""));
+    }
+
+    [Fact]
     public void Build_IgnoresNodesOutsideRoot()
     {
         var nodes = Nodes();

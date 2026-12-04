@@ -19,10 +19,12 @@ public static class DevelopmentSprintResolver
             var after = categories[i];
             if (before == StateCategory.InDevelopment && after is StateCategory.Resolved or StateCategory.Closed)
             {
-                var sprint = calendar.ById(ordered[i - 1].IterationId) ?? calendar.Containing(ordered[i].ChangedUtc);
+                var last = ordered[i - 1];
+                var sprint = calendar.ForIteration(last.IterationId, last.IterationPath)
+                             ?? calendar.Containing(ordered[i].ChangedUtc);
                 return new DevelopmentSprint(sprint, ordered[i].ChangedUtc);
             }
         }
-        return new DevelopmentSprint(calendar.ById(item.IterationId), null);
+        return new DevelopmentSprint(calendar.ForIteration(item.IterationId, item.IterationPath), null);
     }
 }

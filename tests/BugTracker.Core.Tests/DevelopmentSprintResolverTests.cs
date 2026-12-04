@@ -21,6 +21,9 @@ public class DevelopmentSprintResolverTests
     private static Revision R(int rev, string state, DateTime at, int? iteration)
         => new(1, rev, at, state, "dev-a", iteration, "Demo", null);
 
+    private static Revision R(int rev, string state, DateTime at, string iterationPath)
+        => new(1, rev, at, state, "dev-a", null, iterationPath, null);
+
     private static WorkItem Item(int? iteration) => new() { Id = 1, Type = Type, IterationId = iteration };
 
     private static DevelopmentSprint Run(WorkItem item, params Revision[] revs)
@@ -88,6 +91,23 @@ public class DevelopmentSprintResolverTests
             R(1, "Coding", U(2026, 1, 5), 9999),
             R(2, "Awaiting Test", U(2026, 2, 10), 9999));
         Assert.Equal("2026-02", result.Sprint!.Name);
+    }
+
+    [Fact]
+    public void Sprint_MatchesThePathWhenRevisionsCarryNoIterationId()
+    {
+        var result = Run(Item(null),
+            R(1, "Coding", U(2026, 1, 5), @"Demo\2026-01"),
+            R(2, "Awaiting Test", U(2026, 2, 10), @"Demo\2026-01"));
+        Assert.Equal(S1, result.Sprint!.IterationId);
+    }
+
+    [Fact]
+    public void Sprint_MatchesTheCurrentPathWhenStillInDevelopmentWithNoIterationId()
+    {
+        var item = new WorkItem { Id = 1, Type = Type, IterationPath = @"Demo\2026-02" };
+        var result = Run(item, R(1, "Coding", U(2026, 1, 5), @"Demo\2026-01"));
+        Assert.Equal(S2, result.Sprint!.IterationId);
     }
 
     [Fact]

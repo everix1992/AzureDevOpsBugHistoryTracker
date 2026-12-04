@@ -33,6 +33,21 @@ public sealed class SprintCalendar
     public Sprint? ById(int? iterationId)
         => iterationId is { } id && _byId.TryGetValue(id, out var s) ? s : null;
 
+    /// <summary>The sprint for an iteration as a work item or revision records it: by id when there is one, else by
+    /// path, else by the path's last segment when exactly one sprint has that name. Some organisations return no
+    /// iteration id, and finished sprints get moved under an archive iteration without being renamed, so an old
+    /// revision's path can name a sprint whose path has since changed. Null when nothing matches.</summary>
+    public Sprint? ForIteration(int? iterationId, string iterationPath)
+    {
+        if (ById(iterationId) is { } byId) return byId;
+        if (string.IsNullOrWhiteSpace(iterationPath)) return null;
+        if (Sprints.FirstOrDefault(s => s.Path.Equals(iterationPath, StringComparison.OrdinalIgnoreCase)) is { } byPath)
+            return byPath;
+        var name = iterationPath[(iterationPath.LastIndexOf('\\') + 1)..];
+        var named = Sprints.Where(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+        return named.Count == 1 ? named[0] : null;
+    }
+
     public Sprint? Containing(DateTime utc)
     {
         var date = DateOnly.FromDateTime(utc);

@@ -401,7 +401,7 @@ reason.
 | 3 | Day-precision queries with one-day overlap miss nothing | | |
 | 4 | Every sprint listed with the right dates | Passed (2026-12-02). The list also holds sprints from before the tracking start and a dated one-off iteration that should not count; see "Choosing which iterations count" in `docs/follow-ups.md`. | None yet |
 | 5 | Sprints under the root form one sequence | Passed (2026-12-02). No overlapping sprints. Sprint dates leave gaps between some sprints; see the gap note in `docs/follow-ups.md`. | None |
-| 6 | Revisions carry an iteration id that survives a move | | |
+| 6 | Revisions carry an iteration id that survives a move | Failed (2026-12-04): neither revisions nor the work item return `System.IterationId`, only `System.IterationPath`. Finished sprints are moved under an archive iteration but not renamed. | Without an id, a revision now matches the sprint with the same path, then the one sprint with the path's last segment as its name (`SprintCalendar.ForIteration`), before the date fallback. |
 | 7 | States listed for each type | | |
 | 8 | Histories over 200 revisions page correctly | | |
 | 9 | Assignee key is a stable identity id | | |

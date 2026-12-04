@@ -249,8 +249,12 @@ root. Its tree also shows two things the definition must survive:
 
 - Finished sprints get moved under a dated archive iteration. The archive is
   not a sprint (it has dated iterations beneath it); the sprints inside it
-  are. Because iterations are moved and renamed, a revision is matched to a
-  sprint by **iteration id**, never by path text.
+  are. A revision is matched to a sprint by **iteration id** when it carries
+  one. The first real run found an organisation that returns no iteration id
+  at all, but moves finished sprints without renaming them. So without an id,
+  a revision matches the sprint with the same path, and failing that the one
+  sprint whose name is the path's last segment. A name two sprints share
+  matches neither, and the date fallback below applies.
 - Many iterations under the root have no dates (they are named after projects,
   not time periods). Items sitting in one of those get their sprint from the
   date fallback below.
