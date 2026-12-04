@@ -404,7 +404,7 @@ reason.
 | 6 | Revisions carry an iteration id that survives a move | Failed (2026-12-04): neither revisions nor the work item return `System.IterationId`, only `System.IterationPath`. Finished sprints are moved under an archive iteration but not renamed. | Without an id, a revision now matches the sprint with the same path, then the one sprint with the path's last segment as its name (`SprintCalendar.ForIteration`), before the date fallback. |
 | 7 | States listed for each type | Passed (2026-12-04) | None |
 | 8 | Histories over 200 revisions page correctly | Passed (2026-12-04) | None |
-| 9 | Assignee key is a stable identity id | | |
+| 9 | Assignee key is a stable identity id | Passed (2026-12-04) | None |
 | 10 | Moved or retyped items do not break the scan | | |
 
 When you are done: `Remove-Item Env:ADO_PAT; Remove-Variable h`.
