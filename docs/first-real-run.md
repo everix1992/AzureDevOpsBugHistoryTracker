@@ -405,6 +405,6 @@ reason.
 | 7 | States listed for each type | Passed (2026-12-04) | None |
 | 8 | Histories over 200 revisions page correctly | Passed (2026-12-04) | None |
 | 9 | Assignee key is a stable identity id | Passed (2026-12-04) | None |
-| 10 | Moved or retyped items do not break the scan | | |
+| 10 | Moved or retyped items do not break the scan | Partly confirmed (2026-12-04). Items are not moved between projects here, but bugs are sometimes converted to stories. Every one found was converted before the app stored it, and scans kept succeeding through several daily reconciles. No conversion of a stored bug has been seen yet. | None |
 
 When you are done: `Remove-Item Env:ADO_PAT; Remove-Variable h`.
